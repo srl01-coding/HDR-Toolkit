@@ -31,6 +31,11 @@ with this program. If not, see <https://www.gnu.org/licenses/>
  *   e   = L s(A c / L),  s(x) = x / sqrt(1 + x^2)   amount A, halo limit L stops
  *   out = rgb + (rgb + a K) (2^e - 1)         per channel; exact identity when e = 0
  *
+ * Kernels: Standard = separable Gaussian of sigma `radius` (two passes); Fast = fixed 3 x 3
+ * binomial [1 2 1] x [1 2 1] / 16 (sigma ~0.71 px, one pass, no intermediate texture), for
+ * GPUs where two Standard instances at once (a fade) are too much. Everything after the blur
+ * is the same.
+ *
  * Above the floor the change is a ratio (2^e), so the same detail is sharpened the same in
  * stops at every brightness and halos are bounded by +/- L stops. Below the floor it is
  * nearly additive, which keeps dark noise from being multiplied.
@@ -43,12 +48,15 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 namespace hdrtk {
 namespace sharpen {
 
+enum Mode { ModeStandard = 0, ModeFast = 1 };
+
 struct Params {
 	double amount = 0.0;     // 0..3 (UI 0..300 %); 0 = neutral
 	double radius = 1.0;     // Gaussian sigma, pixels, 0.5..8
 	double threshold = 0.02; // coring, stops, 0..0.5
 	double limit = 0.5;      // halo limit, stops, 0.05..2
 	double floor_nits = 2.0; // dark floor K, nits, 0.01..50
+	int mode = ModeStandard; // radius is ignored by Fast
 };
 constexpr double kAmountMax = 3.0, kRadiusMin = 0.5, kRadiusMax = 8.0, kThresholdMax = 0.5;
 constexpr double kLimitMin = 0.05, kLimitMax = 2.0, kFloorMin = 0.01, kFloorMax = 50.0;
@@ -81,6 +89,8 @@ struct RgbaF {
 	float r, g, b, a;
 };
 void sharpen_f(const ShaderParams &s, int w, int h, const std::vector<RgbaF> &in, std::vector<RgbaF> &out);
+// Float mirror of the one-pass Fast technique (PSFast).
+void sharpen_fast_f(const ShaderParams &s, int w, int h, const std::vector<RgbaF> &in, std::vector<RgbaF> &out);
 
 } // namespace sharpen
 } // namespace hdrtk

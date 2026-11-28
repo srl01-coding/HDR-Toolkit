@@ -63,6 +63,44 @@ float4 PSBlurH(VertInOut vert_in) : TARGET
 	return float4(af, aa, 0.0, 1.0);
 }
 
+// one-pass Fast: 3 x 3 binomial [1 2 1] x [1 2 1] of alpha-weighted log luma, then the
+// same detail / gain as Combine (sharpen_fast_f mirrors this)
+float4 PSFast(VertInOut vert_in) : TARGET
+{
+	int2 p = int2(vert_in.uv * out_size);
+	int w = int(in_size.x);
+	int h = int(in_size.y);
+	float af = 0.0;
+	float aa = 0.0;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			float4 n = image.Load(int3(clamp(p.x + i, 0, w - 1), clamp(p.y + j, 0, h - 1), 0));
+			float wt = (2.0 - abs(float(i))) * (2.0 - abs(float(j)));
+			af += wt * (log_luma(n) * n.a);
+			aa += wt * n.a;
+		}
+	}
+	float4 c = image.Load(int3(p, 0));
+	float e = 0.0;
+	if (aa > 0.000001 && c.a > 0.0) {
+		float d = log_luma(c) - af / aa;
+		float cd = d * d * d / (d * d + thresh2 + 1e-20);
+		float x2 = amount * cd / limit;
+		e = limit * (x2 / sqrt(1.0 + x2 * x2));
+	}
+	float g = exp2(e) - 1.0;
+	float3 rgb = c.rgb + (c.rgb + c.a * k_units) * g;
+	if (debug_mode > 1.5) {
+		float ch = abs(dot(rgb - c.rgb, float3(0.2126, 0.7152, 0.0722))) * debug_gain;
+		return float4(ch, ch, ch, 1.0);
+	}
+	if (debug_mode > 0.5) {
+		float v = 0.5 + 0.5 * e * debug_gain;
+		return float4(v, v, v, 1.0);
+	}
+	return float4(rgb, c.a);
+}
+
 // pass 2: vertical Gaussian, detail, gain
 float4 PSCombine(VertInOut vert_in) : TARGET
 {
@@ -105,6 +143,15 @@ technique BlurH
 	{
 		vertex_shader = VSDefault(vert_in);
 		pixel_shader  = PSBlurH(vert_in);
+	}
+}
+
+technique Fast
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSFast(vert_in);
 	}
 }
 

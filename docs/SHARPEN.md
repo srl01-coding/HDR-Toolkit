@@ -42,6 +42,14 @@ Why each step:
 3. `Combine`: vertical Gaussian, detail, gain → RGBA16F.
 4. Draw like libobs (premultiplied, ONE / INVSRCALPHA).
 
+**Fast** (`mode` 1, user request 28 Nov 2026: two Standard instances during a fade were too
+much for a GTX 1650 Super) replaces steps 2-3 with one pass, `Fast`: a fixed 3 x 3 binomial
+[1 2 1] x [1 2 1] / 16 of the alpha-weighted log luma (sigma ~0.71 px), then the same detail /
+gain tail as `Combine`. Nine loads and nine log2 per pixel instead of 2 x (2 ceil(3 sigma) + 1)
+loads, the exponentials and an RG32F write and read; no RG32F texture (it is released when
+switching to Fast). The radius does not apply and is hidden. Mirrored by `sharpen_fast_f`;
+the double reference `sharpen()` runs it as the separable [1 2 1] kernel.
+
 Additional details:
 - 8-bit SDR input is read through its sRGB view, so the maths is linear, and the
   output is written as `SRGB_16F`.
@@ -56,6 +64,7 @@ Additional details:
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `amount` | 0 | 0-300 % | A = amount / 100; 0 = neutral (pass-through, no shader) |
+| `mode` | 0 | 0/1 | Standard (Gaussian, `radius`) / Fast (3 x 3, one pass) |
 | `radius` | 1.0 | 0.5-8 px | Gaussian sigma |
 | `threshold` | 0.02 | 0-0.5 stops | coring: smaller detail is left alone |
 | `halo_limit` | 0.5 | 0.05-2 stops | largest change per pixel |
@@ -84,6 +93,9 @@ CPU tests are in `tests/cpu/test_sharpen.cpp`. They cover:
 - no halo at an alpha edge;
 - coring;
 - float mirror against double;
-- sanitize.
+- sanitize;
+- Fast: identity, float mirror against double, flat field, edge steepening, halo limit, HDR
+  safety, alpha edge, and within 25 % of Standard at the same sigma (measured: 0.0009 stops
+  difference on a 0.020-stop change).
 
 Gates SH-1 to SH-4 in VALIDATION.md are NOT RUN.

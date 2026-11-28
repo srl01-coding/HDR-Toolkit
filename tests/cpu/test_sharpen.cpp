@@ -217,6 +217,110 @@ int main()
 			      p.floor_nits == kFloorMax,
 		      "sanitize");
 	}
+	// 10. Fast (3 x 3 one pass): neutral bit-exact, float mirror = double reference, flat field,
+	//     edge steepened, halo limit, HDR safety, alpha edges, close to Standard at sigma 0.71.
+	{
+		Params p;
+		p.mode = ModeFast;
+		const auto in = to_f(rnd);
+		std::vector<RgbaF> out;
+		sharpen_fast_f(make_shader_params(p, npu), rnd.w, rnd.h, in, out);
+		bool exact = true;
+		for (size_t i = 0; i < in.size(); i++)
+			exact = exact && out[i].r == in[i].r && out[i].g == in[i].g && out[i].b == in[i].b &&
+				out[i].a == in[i].a;
+		CHECK(exact, "fast: amount 0 not bit-exact");
+
+		p.amount = 1.7;
+		p.threshold = 0.03;
+		p.limit = 0.7;
+		p.floor_nits = 3;
+		Image o;
+		sharpen(p, npu, rnd, o);
+		std::vector<RgbaF> of;
+		sharpen_fast_f(make_shader_params(p, npu), rnd.w, rnd.h, in, of);
+		double worst = 0;
+		const double k = p.floor_nits / npu;
+		bool ok = true;
+		for (size_t i = 0; i < o.px.size(); i++) {
+			const Rgba &c = rnd.px[i], &r = o.px[i];
+			ok = ok && std::isfinite(r.r) && std::isfinite(r.g) && std::isfinite(r.b) && r.a == c.a;
+			ok = ok && ((c.g + c.a * k) >= 0) == ((r.g + r.a * k) >= 0);
+			if (c.a <= 0)
+				continue;
+			const double ref = luma(r) + r.a * k;
+			const double got = 0.2126 * of[i].r + 0.7152 * of[i].g + 0.0722 * of[i].b + of[i].a * k;
+			worst = std::fmax(worst, std::fabs(std::log2(got / ref)));
+		}
+		std::printf("fast: float mirror vs double max %.2g stops\n", worst);
+		CHECK(worst < 1e-4, "fast: float mirror");
+		CHECK(ok, "fast: HDR safety");
+
+		Params q;
+		q.mode = ModeFast;
+		q.amount = 3;
+		q.threshold = 0;
+		Image flat = edge(40, 8, 120, 120, npu, 1.0), fo;
+		sharpen(q, npu, flat, fo);
+		double fw = 0;
+		for (size_t i = 0; i < fo.px.size(); i++)
+			fw = std::fmax(fw, std::fabs(fo.px[i].g / flat.px[i].g - 1));
+		CHECK(fw < 1e-9, "fast: flat field changed (%.3g)", fw);
+
+		Params e1 = q;
+		e1.amount = 1;
+		e1.floor_nits = 0.01;
+		Image a = edge(64, 4, 20, 40, npu, 1.0), oa;
+		sharpen(e1, npu, a, oa);
+		const double before = a.at(33, 1).g - a.at(30, 1).g, after = oa.at(33, 1).g - oa.at(30, 1).g;
+		CHECK(after > before * 1.05, "fast: edge not steepened (%.4f -> %.4f)", before, after);
+
+		Params hl = q;
+		hl.limit = 0.5;
+		Image b = edge(64, 4, 1, 1000, npu, 0.5), ob;
+		sharpen(hl, npu, b, ob);
+		const double kb = hl.floor_nits / npu;
+		double hw = 0;
+		for (size_t i = 0; i < ob.px.size(); i++)
+			hw = std::fmax(hw, std::fabs(std::log2((ob.px[i].g + kb) / (b.px[i].g + kb))));
+		CHECK(hw <= hl.limit + 1e-9, "fast: halo exceeds limit");
+
+		Image im;
+		im.w = 32;
+		im.h = 4;
+		for (int y = 0; y < 4; y++)
+			for (int x = 0; x < 32; x++)
+				im.px.push_back(x < 16 ? Rgba{0.6, 0.6, 0.6, 1.0} : Rgba{0, 0, 0, 0});
+		Image io;
+		sharpen(q, npu, im, io);
+		double aw = 0;
+		for (size_t i = 0; i < io.px.size(); i++)
+			aw = std::fmax(aw, std::fabs(io.px[i].g - im.px[i].g));
+		CHECK(aw < 1e-9, "fast: alpha edge halo (%.3g)", aw);
+
+		// against Standard with the same sigma on a soft edge: same character, small difference
+		Params st = e1;
+		st.mode = ModeStandard;
+		st.radius = std::sqrt(0.5);
+		Image os;
+		sharpen(st, npu, a, os);
+		double dmax = 0, emax = 0;
+		for (int x = 0; x < 64; x++) {
+			const double sf = std::log2(oa.at(x, 1).g / a.at(x, 1).g);
+			const double ss = std::log2(os.at(x, 1).g / a.at(x, 1).g);
+			dmax = std::fmax(dmax, std::fabs(sf - ss));
+			emax = std::fmax(emax, std::fabs(ss));
+		}
+		std::printf("fast vs standard (sigma 0.71) on a 20->40 nit edge: largest change %.4f stops, "
+			    "difference %.4f stops\n",
+			    emax, dmax);
+		CHECK(dmax < 0.25 * emax, "fast differs too much from standard at the same sigma");
+
+		Params m;
+		m.mode = 7;
+		sanitize(m);
+		CHECK(m.mode == ModeStandard, "sanitize mode");
+	}
 	std::printf(failures ? "RESULT: FAIL (%d)\n" : "RESULT: PASS\n", failures);
 	return failures ? 1 : 0;
 }

@@ -22,6 +22,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
  * space (RGBA16F on HDR) with no clamp. OBS's own Sharpen filter skips HDR sources.
  *
  * Passes: capture input -> BlurH (RG32F) -> Combine (RGBA16F) -> draw like libobs.
+ * Fast mode: capture input -> Fast (3 x 3, RGBA16F) -> draw; no RG32F texture.
  * Rendered once per video frame; repeated renders (preview, multiview) reuse the result.
  */
 
@@ -90,6 +91,7 @@ Settings read_settings(obs_data_t *s)
 	r.p.threshold = obs_data_get_double(s, "threshold");
 	r.p.limit = obs_data_get_double(s, "halo_limit");
 	r.p.floor_nits = obs_data_get_double(s, "dark_floor_nits");
+	r.p.mode = (int)obs_data_get_int(s, "mode");
 	sh::sanitize(r.p);
 	r.debug_view = (int)obs_data_get_int(s, "debug_view");
 	r.debug_gain = obs_data_get_double(s, "debug_gain");
@@ -145,6 +147,7 @@ void sharpen_defaults(obs_data_t *s)
 {
 	obs_data_set_default_int(s, "schema_version", kSchemaVersion);
 	obs_data_set_default_double(s, "amount", 0.0);
+	obs_data_set_default_int(s, "mode", sh::ModeStandard);
 	obs_data_set_default_double(s, "radius", 1.0);
 	obs_data_set_default_double(s, "threshold", 0.02);
 	obs_data_set_default_double(s, "halo_limit", 0.5);
@@ -154,6 +157,14 @@ void sharpen_defaults(obs_data_t *s)
 	obs_data_set_default_bool(s, "force_render", false);
 }
 
+bool mode_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	// Fast has a fixed 3 x 3 kernel: the radius does not apply
+	obs_property_set_visible(obs_properties_get(props, "radius"),
+				 obs_data_get_int(settings, "mode") != sh::ModeFast);
+	return true;
+}
+
 obs_properties_t *sharpen_properties(void *)
 {
 	obs_properties_t *props = obs_properties_create();
@@ -161,6 +172,12 @@ obs_properties_t *sharpen_properties(void *)
 	obs_property_t *p =
 		obs_properties_add_float_slider(props, "amount", obs_module_text("Sharpen.Amount"), 0.0, 300.0, 1.0);
 	obs_property_float_set_suffix(p, "%");
+	p = obs_properties_add_list(props, "mode", obs_module_text("Sharpen.Mode"), OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, obs_module_text("Sharpen.Mode.Standard"), sh::ModeStandard);
+	obs_property_list_add_int(p, obs_module_text("Sharpen.Mode.Fast"), sh::ModeFast);
+	obs_property_set_long_description(p, obs_module_text("Sharpen.Mode.Help"));
+	obs_property_set_modified_callback(p, mode_modified);
 	p = obs_properties_add_float_slider(props, "radius", obs_module_text("Sharpen.Radius"), sh::kRadiusMin,
 					    sh::kRadiusMax, 0.05);
 	obs_property_float_set_suffix(p, " px");
@@ -226,18 +243,29 @@ struct StateGuard {
 	}
 };
 
-bool ensure_textures(SharpenFilter *f, uint32_t w, uint32_t h)
+// Standard needs the RG32F blur texture as well as the output; Fast only the output (the
+// blur texture is released when switching to Fast).
+bool ensure_textures(SharpenFilter *f, uint32_t w, uint32_t h, bool need_blur)
 {
-	if (f->blur && f->w == w && f->h == h)
-		return f->out != nullptr;
+	if (f->out && f->w == w && f->h == h) {
+		if (!need_blur) {
+			gs_texture_destroy(f->blur);
+			f->blur = nullptr;
+			return true;
+		}
+		if (f->blur)
+			return true;
+		f->blur = gs_texture_create(w, h, GS_RG32F, 1, nullptr, GS_RENDER_TARGET);
+		return f->blur != nullptr;
+	}
 	gs_texture_destroy(f->blur);
 	gs_texture_destroy(f->out);
-	f->blur = gs_texture_create(w, h, GS_RG32F, 1, nullptr, GS_RENDER_TARGET);
+	f->blur = need_blur ? gs_texture_create(w, h, GS_RG32F, 1, nullptr, GS_RENDER_TARGET) : nullptr;
 	f->out = gs_texture_create(w, h, GS_RGBA16F, 1, nullptr, GS_RENDER_TARGET);
 	f->w = w;
 	f->h = h;
 	f->out_valid = false;
-	return f->blur && f->out;
+	return f->out && (f->blur || !need_blur);
 }
 
 // Input binding: 8-bit SDR through its sRGB view (linear values in the shader).
@@ -297,7 +325,8 @@ void sharpen_render(void *data, gs_effect_t *)
 		return;
 	}
 	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
-	if (!in || !ensure_textures(f, ctx.width, ctx.height)) {
+	const bool fast = s.p.mode == sh::ModeFast;
+	if (!in || !ensure_textures(f, ctx.width, ctx.height, !fast)) {
 		f->release_gpu();
 		f->backoff.failed(f->tag());
 		obs_source_skip_video_filter(f->context);
@@ -311,30 +340,29 @@ void sharpen_render(void *data, gs_effect_t *)
 	{
 		StateGuard guard;
 		gs_effect_t *e = f->effect;
-		set_v2(e, "in_size", (float)ctx.width, (float)ctx.height);
-		set_f(e, "k_units", sp.k_units);
-		set_f(e, "taps", sp.taps);
-		set_f(e, "inv_2s2", sp.inv_2s2);
-		set_f(e, "amount", sp.amount);
-		set_f(e, "limit", sp.limit);
-		set_f(e, "thresh2", sp.thresh2);
-		set_f(e, "debug_mode", (float)s.debug_view);
-		set_f(e, "debug_gain", (float)s.debug_gain);
-		bind_image(e, in, ctx.staging_format);
-		run(e, f->blur, out_space, "BlurH", ctx.width, ctx.height);
-		// parameters are reset after each technique: set them again
-		set_v2(e, "in_size", (float)ctx.width, (float)ctx.height);
-		set_f(e, "k_units", sp.k_units);
-		set_f(e, "taps", sp.taps);
-		set_f(e, "inv_2s2", sp.inv_2s2);
-		set_f(e, "amount", sp.amount);
-		set_f(e, "limit", sp.limit);
-		set_f(e, "thresh2", sp.thresh2);
-		set_f(e, "debug_mode", (float)s.debug_view);
-		set_f(e, "debug_gain", (float)s.debug_gain);
-		bind_image(e, in, ctx.staging_format);
-		gs_effect_set_texture(gs_effect_get_param_by_name(e, "blur_tex"), f->blur);
-		run(e, f->out, out_space, "Combine", ctx.width, ctx.height);
+		// parameters are reset after each technique: set them before every pass
+		auto set_params = [&]() {
+			set_v2(e, "in_size", (float)ctx.width, (float)ctx.height);
+			set_f(e, "k_units", sp.k_units);
+			set_f(e, "taps", sp.taps);
+			set_f(e, "inv_2s2", sp.inv_2s2);
+			set_f(e, "amount", sp.amount);
+			set_f(e, "limit", sp.limit);
+			set_f(e, "thresh2", sp.thresh2);
+			set_f(e, "debug_mode", (float)s.debug_view);
+			set_f(e, "debug_gain", (float)s.debug_gain);
+			bind_image(e, in, ctx.staging_format);
+		};
+		if (fast) {
+			set_params();
+			run(e, f->out, out_space, "Fast", ctx.width, ctx.height);
+		} else {
+			set_params();
+			run(e, f->blur, out_space, "BlurH", ctx.width, ctx.height);
+			set_params();
+			gs_effect_set_texture(gs_effect_get_param_by_name(e, "blur_tex"), f->blur);
+			run(e, f->out, out_space, "Combine", ctx.width, ctx.height);
+		}
 	}
 	f->out_valid = true;
 	f->last_time = t;

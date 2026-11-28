@@ -93,4 +93,6 @@ free their textures on hide (release_gpu + filter-io release_on_hide) and back o
 (hdrtk::AllocBackoff; denoise Core has its own, shared by both front-ends); RenderContext equality ignores
 consumer_space (a second consumer flipped it every render). Color/Neutral use libobs's filter texrender (not ours).
 Transform's PQ copy is freed when not High quality. MEM-1..4 NOT RUN.
+28 Nov (user): HDR Sharpen Quality Fast (mode 1): one-pass 3x3 binomial PSFast mirrored by sharpen_fast_f
+(lock-step), no RG32F; Standard unchanged and default. SH-5 NOT RUN.
 Windows compile check: python3 -m ziglang c++ -target x86_64-windows-gnu -c FILE -o out.o.

@@ -56,6 +56,8 @@ void sanitize(Params &p)
 	clampv(p.threshold, 0.0, kThresholdMax, 0.02);
 	clampv(p.limit, kLimitMin, kLimitMax, 0.5);
 	clampv(p.floor_nits, kFloorMin, kFloorMax, 2.0);
+	if (p.mode != ModeFast)
+		p.mode = ModeStandard;
 }
 
 bool neutral(const Params &p)
@@ -77,16 +79,21 @@ double detail_transfer(const Params &p, double d)
 
 void sharpen(const Params &p, double npu, const Image &in, Image &out)
 {
-	const int w = in.w, h = in.h, taps = taps_for(p.radius);
+	const bool fast = p.mode == ModeFast;
+	const int w = in.w, h = in.h, taps = fast ? 1 : taps_for(p.radius);
 	const double k = p.floor_nits / npu;
 	const double inv_2s2 = 1.0 / (2.0 * p.radius * p.radius);
+	// Fast: binomial 1 2 1 (separable, so the two loops below give the 3 x 3 kernel)
+	auto weight = [&](int i) {
+		return fast ? 2.0 - std::abs(i) : std::exp(-(double)(i * i) * inv_2s2);
+	};
 	std::vector<double> hf((size_t)w * h), ha((size_t)w * h);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			double sf = 0, sa = 0;
 			for (int i = -taps; i <= taps; i++) {
 				const Rgba &c = in.at(std::clamp(x + i, 0, w - 1), y);
-				const double wt = std::exp(-(double)(i * i) * inv_2s2);
+				const double wt = weight(i);
 				sf += wt * luma_f(c, k) * c.a;
 				sa += wt * c.a;
 			}
@@ -99,7 +106,7 @@ void sharpen(const Params &p, double npu, const Image &in, Image &out)
 			double sf = 0, sa = 0;
 			for (int i = -taps; i <= taps; i++) {
 				const size_t j = (size_t)std::clamp(y + i, 0, h - 1) * w + x;
-				const double wt = std::exp(-(double)(i * i) * inv_2s2);
+				const double wt = weight(i);
 				sf += wt * hf[j];
 				sa += wt * ha[j];
 			}
@@ -171,6 +178,38 @@ void sharpen_f(const ShaderParams &s, int w, int h, const std::vector<RgbaF> &in
 				aa += wt * ba[j];
 			}
 			const RgbaF &c = in[(size_t)y * w + x];
+			float e = 0.0f;
+			if (aa > 1e-6f && c.a > 0.0f) {
+				const float d = luma_ff(c, s.k_units) - af / aa;
+				const float cd = d * d * d / (d * d + s.thresh2 + 1e-20f);
+				const float x2 = s.amount * cd / s.limit;
+				e = s.limit * (x2 / std::sqrt(1.0f + x2 * x2));
+			}
+			const float g = std::exp2(e) - 1.0f;
+			RgbaF &o = out[(size_t)y * w + x];
+			o.r = c.r + (c.r + c.a * s.k_units) * g;
+			o.g = c.g + (c.g + c.a * s.k_units) * g;
+			o.b = c.b + (c.b + c.a * s.k_units) * g;
+			o.a = c.a;
+		}
+}
+
+// Mirror of PSFast: 3 x 3 binomial of alpha-weighted log luma, then the Combine tail.
+void sharpen_fast_f(const ShaderParams &s, int w, int h, const std::vector<RgbaF> &in, std::vector<RgbaF> &out)
+{
+	out.resize(in.size());
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			const RgbaF &c = in[(size_t)y * w + x];
+			float af = 0.0f, aa = 0.0f;
+			for (int j = -1; j <= 1; j++)
+				for (int i = -1; i <= 1; i++) {
+					const RgbaF &n = in[(size_t)std::clamp(y + j, 0, h - 1) * w +
+							    (size_t)std::clamp(x + i, 0, w - 1)];
+					const float wt = (2.0f - std::fabs((float)i)) * (2.0f - std::fabs((float)j));
+					af += wt * (luma_ff(n, s.k_units) * n.a);
+					aa += wt * n.a;
+				}
 			float e = 0.0f;
 			if (aa > 1e-6f && c.a > 0.0f) {
 				const float d = luma_ff(c, s.k_units) - af / aa;
