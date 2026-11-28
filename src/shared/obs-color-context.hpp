@@ -53,7 +53,8 @@ const char *space_name(enum gs_color_space space);
 double nits_per_unit(enum gs_color_space space);
 
 // Snapshot of everything that determines how a pass is rendered. Compared
-// between frames so changes are logged once, not every frame.
+// between frames so changes are logged once, not every frame. consumer_space is
+// logged but not compared (see operator==).
 struct RenderContext {
 	enum gs_color_space input_space = GS_CS_SRGB;
 	enum gs_color_space consumer_space = GS_CS_SRGB;

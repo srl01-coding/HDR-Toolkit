@@ -69,6 +69,19 @@ struct ScaleFilter {
 	hdrtk::RenderContext last_ctx;
 	bool have_ctx = false;
 	std::string last_layout;
+	hdrtk::AllocBackoff backoff;
+
+	// graphics context: frees the intermediate frames (destroy, hide, out of memory)
+	void release_gpu()
+	{
+		input.destroy();
+		gs_texture_destroy(mid);
+		gs_texture_destroy(out);
+		mid = out = nullptr;
+		mid_w = mid_h = out_w = out_h = 0;
+		out_valid = false;
+	}
+	std::string tag() const { return std::string("[scale:") + obs_source_get_name(context) + "]"; }
 
 	explicit ScaleFilter(obs_source_t *src) : context(src) {}
 };
@@ -149,9 +162,7 @@ void scale_destroy(void *data)
 	auto *f = static_cast<ScaleFilter *>(data);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	f->input.destroy();
-	gs_texture_destroy(f->mid);
-	gs_texture_destroy(f->out);
+	f->release_gpu();
 	obs_leave_graphics();
 	delete f;
 }
@@ -356,13 +367,19 @@ void scale_render(void *data, gs_effect_t *)
 		hdrtk::draw_filter_result(f->out);
 		return;
 	}
-	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
-	if (!in || !ensure_tex(f->mid, f->mid_w, f->mid_h, l.out_w, ctx.height, GS_RGBA32F) ||
-	    !ensure_tex(f->out, f->out_w, f->out_h, l.out_w, l.out_h, GS_RGBA16F)) {
-		f->out_valid = false;
+	if (f->backoff.blocked()) {
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
+	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
+	if (!in || !ensure_tex(f->mid, f->mid_w, f->mid_h, l.out_w, ctx.height, GS_RGBA32F) ||
+	    !ensure_tex(f->out, f->out_w, f->out_h, l.out_w, l.out_h, GS_RGBA16F)) {
+		f->release_gpu();
+		f->backoff.failed(f->tag());
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+	f->backoff.succeeded(f->tag());
 	const double npu = hdrtk::nits_per_unit(ctx.input_space);
 	const sc::AxisShader ax = sc::make_axis_shader(l.x, s.p, ctx.width, npu);
 	const sc::AxisShader ay = sc::make_axis_shader(l.y, s.p, ctx.height, npu);
@@ -404,6 +421,9 @@ extern "C" void hdrtk_register_scale_filter(void)
 	info.get_width = scale_width;
 	info.get_height = scale_height;
 	info.video_render = scale_render;
+	info.hide = [](void *data) {
+		hdrtk::release_on_hide(static_cast<ScaleFilter *>(data));
+	};
 	info.video_get_color_space = scale_color_space;
 	obs_register_source(&info);
 }

@@ -67,6 +67,18 @@ struct Filter {
 	hdrtk::RenderContext last_ctx;
 	bool have_ctx = false;
 	std::string last_state;
+	hdrtk::AllocBackoff backoff;
+
+	// graphics context: frees the intermediate frames (destroy, hide, out of memory)
+	void release_gpu()
+	{
+		input.destroy();
+		gs_texture_destroy(out);
+		out = nullptr;
+		w = h = 0;
+		out_valid = false;
+	}
+	std::string tag() const { return std::string("[sdr-in-hdr:") + obs_source_get_name(context) + "]"; }
 
 	explicit Filter(obs_source_t *src) : context(src) {}
 };
@@ -147,8 +159,7 @@ void destroy(void *data)
 	auto *f = static_cast<Filter *>(data);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	f->input.destroy();
-	gs_texture_destroy(f->out);
+	f->release_gpu();
 	obs_leave_graphics();
 	delete f;
 }
@@ -337,8 +348,14 @@ void render(void *data, gs_effect_t *)
 		hdrtk::draw_filter_result(f->out);
 		return;
 	}
+	if (f->backoff.blocked()) {
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
 	gs_texture_t *tex = hdrtk::capture_filter_input(f->context, f->input, ctx);
 	if (!tex) {
+		f->release_gpu();
+		f->backoff.failed(f->tag());
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
@@ -349,9 +366,12 @@ void render(void *data, gs_effect_t *)
 		f->h = ctx.height;
 	}
 	if (!f->out) {
+		f->release_gpu();
+		f->backoff.failed(f->tag());
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
+	f->backoff.succeeded(f->tag());
 	const sh::ShaderParams sp =
 		sh::make_shader_params(p, (float)(hdrtk::nits_per_unit(ctx.input_space) / p.obs_sdr_white));
 	const bool srgb_view = ctx.staging_format == GS_RGBA || ctx.staging_format == GS_BGRA ||
@@ -406,6 +426,9 @@ extern "C" void hdrtk_register_sdr_in_hdr_filter(void)
 	info.get_defaults = defaults;
 	info.get_properties = properties;
 	info.video_render = render;
+	info.hide = [](void *data) {
+		hdrtk::release_on_hide(static_cast<Filter *>(data));
+	};
 	info.video_get_color_space = color_space;
 	obs_register_source(&info);
 }

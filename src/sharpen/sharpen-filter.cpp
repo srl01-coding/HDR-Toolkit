@@ -67,6 +67,19 @@ struct SharpenFilter {
 	bool out_valid = false;
 	hdrtk::RenderContext last_ctx;
 	bool have_ctx = false;
+	hdrtk::AllocBackoff backoff;
+
+	// graphics context: frees the intermediate frames (destroy, hide, out of memory)
+	void release_gpu()
+	{
+		input.destroy();
+		gs_texture_destroy(blur);
+		gs_texture_destroy(out);
+		blur = out = nullptr;
+		w = h = 0;
+		out_valid = false;
+	}
+	std::string tag() const { return std::string("[sharpen:") + obs_source_get_name(context) + "]"; }
 };
 
 Settings read_settings(obs_data_t *s)
@@ -123,9 +136,7 @@ void sharpen_destroy(void *data)
 	auto *f = static_cast<SharpenFilter *>(data);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	f->input.destroy();
-	gs_texture_destroy(f->blur);
-	gs_texture_destroy(f->out);
+	f->release_gpu();
 	obs_leave_graphics();
 	delete f;
 }
@@ -281,12 +292,18 @@ void sharpen_render(void *data, gs_effect_t *)
 		hdrtk::draw_filter_result(f->out);
 		return;
 	}
-	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
-	if (!in || !ensure_textures(f, ctx.width, ctx.height)) {
-		f->out_valid = false;
+	if (f->backoff.blocked()) {
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
+	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
+	if (!in || !ensure_textures(f, ctx.width, ctx.height)) {
+		f->release_gpu();
+		f->backoff.failed(f->tag());
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+	f->backoff.succeeded(f->tag());
 	const double npu = hdrtk::nits_per_unit(ctx.input_space);
 	const sh::ShaderParams sp = sh::make_shader_params(s.p, npu);
 	// float output: linear values; an 8-bit SDR input is written as SRGB_16F
@@ -346,6 +363,9 @@ extern "C" void hdrtk_register_sharpen_filter(void)
 	info.get_defaults = sharpen_defaults;
 	info.get_properties = sharpen_properties;
 	info.video_render = sharpen_render;
+	info.hide = [](void *data) {
+		hdrtk::release_on_hide(static_cast<SharpenFilter *>(data));
+	};
 	info.video_get_color_space = sharpen_color_space;
 	obs_register_source(&info);
 }

@@ -19,6 +19,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "filter-io.hpp"
 
 #include <graphics/vec4.h>
+#include <util/platform.h>
+
+#include <plugin-support.h>
 
 namespace hdrtk {
 
@@ -73,6 +76,34 @@ void draw_filter_result(gs_texture_t *tex)
 	gs_blend_state_pop();
 	gs_enable_framebuffer_srgb(prev_fb);
 	gs_set_linear_srgb(prev_linear);
+}
+
+bool AllocBackoff::blocked() const
+{
+	return retry_at_ != 0 && os_gettime_ns() < retry_at_;
+}
+
+void AllocBackoff::failed(const std::string &who)
+{
+	retry_at_ = os_gettime_ns() + kRetryNs;
+	if (!failing_) {
+		obs_log(LOG_WARNING,
+			"%s GPU memory allocation failed: passing the input through, retrying every %d s. "
+			"The GPU is out of memory: close other programs that use it, or remove filters / sources.",
+			who.c_str(), (int)(kRetryNs / 1000000000ull));
+		failing_ = true;
+		retries_ = 0;
+	} else {
+		retries_++;
+	}
+}
+
+void AllocBackoff::succeeded(const std::string &who)
+{
+	if (failing_)
+		obs_log(LOG_INFO, "%s GPU memory available again after %u retries", who.c_str(), retries_);
+	failing_ = false;
+	retry_at_ = 0;
 }
 
 } // namespace hdrtk

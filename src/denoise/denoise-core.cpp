@@ -589,15 +589,24 @@ void Core::collect_telemetry(const CoreSettings &s)
 		cut_resets++;
 }
 
+bool Core::alloc_failed()
+{
+	free_all();
+	backoff_.failed(tag_);
+	return false;
+}
+
 bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_space space, const CoreSettings &s)
 {
 	gs_effect_t *e = core_effect();
-	if (!e || !input || !ensure(input, s.spatial_on(), s.temporal_passes() && needs_precise_history(s.p)))
+	if (!e || !input || backoff_.blocked())
 		return false;
+	if (!ensure(input, s.spatial_on(), s.temporal_passes() && needs_precise_history(s.p)))
+		return alloc_failed();
 	if (!output) {
 		output = out_texture(input); // after ensure(): a size change frees every texture
 		if (!output)
-			return false;
+			return alloc_failed();
 	}
 	collect_telemetry(s);
 	const int slot = telemetry_begin(tel, s.log_counters);
@@ -606,9 +615,10 @@ bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_spac
 		in = copy_input(input); // program placement: Output writes into the frame itself
 		if (!in) {
 			telemetry_end(tel, slot, s.log_counters, nullptr);
-			return false;
+			return alloc_failed();
 		}
 	}
+	backoff_.succeeded(tag_);
 
 	Frame f;
 	f.s = &s;
@@ -702,11 +712,12 @@ bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_spac
 bool Core::draw_identity(gs_texture_t *frame, enum gs_color_space space, const CoreSettings &s)
 {
 	gs_effect_t *e = core_effect();
-	if (!e)
+	if (!e || backoff_.blocked())
 		return false;
 	gs_texture_t *in = copy_input(frame);
 	if (!in)
-		return false;
+		return alloc_failed();
+	backoff_.succeeded(tag_);
 	Frame f;
 	f.s = &s;
 	f.sp = make_shader_params(s.p);

@@ -81,6 +81,19 @@ struct DenoiseFilter {
 	gs_texture_t *last_out = nullptr; // owned by core; valid while out_valid
 	uint64_t last_log_ns = 0;
 	bool warned = false;
+	hdrtk::AllocBackoff backoff; // the input capture; the core has its own
+
+	// graphics context: frees the input capture and every core texture (destroy, hide,
+	// out of memory). The history restarts on the next render.
+	void release_gpu()
+	{
+		core.free_all();
+		input.destroy();
+		out_valid = false;
+		last_out = nullptr;
+		have_time = false;
+	}
+	std::string tag() const { return std::string("[denoise:") + obs_source_get_name(context) + "]"; }
 
 	// counters
 	uint64_t renders = 0, unique_frames = 0, reused = 0, dispatches = 0, continuity_resets = 0, failures = 0,
@@ -126,9 +139,8 @@ void filter_destroy(void *data)
 {
 	auto *f = static_cast<DenoiseFilter *>(data);
 	obs_enter_graphics();
-	f->core.free_all();
+	f->release_gpu();
 	f->meter.free();
-	f->input.destroy();
 	obs_leave_graphics();
 	delete f;
 }
@@ -325,15 +337,29 @@ void filter_render(void *data, gs_effect_t *)
 	f->last_time = t;
 	f->unique_frames++;
 
+	if (f->backoff.blocked() || f->core.alloc_blocked()) {
+		f->failures++;
+		f->out_valid = false;
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
 	gs_texture_t *in = capture_input(f, ctx);
-	if (in && measuring) {
+	if (!in) {
+		f->failures++;
+		f->release_gpu();
+		f->backoff.failed(f->tag());
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+	f->backoff.succeeded(f->tag());
+	if (measuring) {
 		obs_source_t *src = f->context;
 		f->meter.sample(in, ctx.input_space, [src]() {
 			// refresh the properties panel (result text, Apply button) on the UI thread
 			obs_queue_task(OBS_TASK_UI, refresh_properties_task, obs_source_get_weak_source(src), false);
 		});
 	}
-	if (in && s.neutral()) {
+	if (s.neutral()) {
 		// measuring with neutral settings: the input is drawn unchanged
 		f->measure_only++;
 		f->core.invalidate();
@@ -342,7 +368,7 @@ void filter_render(void *data, gs_effect_t *)
 		draw_result(in);
 		return;
 	}
-	if (!in || !f->core.process(in, nullptr, ctx.input_space, s)) {
+	if (!f->core.process(in, nullptr, ctx.input_space, s)) {
 		f->failures++;
 		f->out_valid = false;
 		if (!f->warned) {
@@ -350,10 +376,9 @@ void filter_render(void *data, gs_effect_t *)
 				obs_source_get_name(f->context));
 			f->warned = true;
 		}
-		if (in)
-			draw_result(in);
-		else
-			obs_source_skip_video_filter(f->context);
+		draw_result(in);
+		if (f->core.alloc_blocked())
+			f->input.destroy(); // out of GPU memory: hold nothing while backing off
 		return;
 	}
 	f->dispatches++;
@@ -383,6 +408,9 @@ extern "C" void hdrtk_register_denoise_filter(void)
 	info.get_defaults = filter_defaults;
 	info.get_properties = filter_properties;
 	info.video_render = filter_render;
+	info.hide = [](void *data) {
+		hdrtk::release_on_hide(static_cast<DenoiseFilter *>(data));
+	};
 	info.video_get_color_space = filter_color_space;
 	obs_register_source(&info);
 }

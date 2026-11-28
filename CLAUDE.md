@@ -88,4 +88,9 @@ via filter-io capture + own targets (per-frame dedupe); effect params reset per 
 9 Nov (user): SDR in HDR (src/sdrhdr; hdr-sdr-in-hdr.effect mirrored by place_f - lock-step; docs/SDR_IN_HDR.md;
 C42, SI-1..4). Active only on HDR canvas + SDR input; output reported SRGB_16F (values >1 kept). Expansion curve is
 NOT a standard (documented as such).
+28 Nov: GPU out of memory on the GTX 1650 Super (4 DeckLink cameras + chains; Safe Mode fine). All multi-pass filters
+free their textures on hide (release_gpu + filter-io release_on_hide) and back off 3 s after a failed allocation
+(hdrtk::AllocBackoff; denoise Core has its own, shared by both front-ends); RenderContext equality ignores
+consumer_space (a second consumer flipped it every render). Color/Neutral use libobs's filter texrender (not ours).
+Transform's PQ copy is freed when not High quality. MEM-1..4 NOT RUN.
 Windows compile check: python3 -m ziglang c++ -target x86_64-windows-gnu -c FILE -o out.o.

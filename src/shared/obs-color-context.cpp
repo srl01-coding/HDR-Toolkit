@@ -80,11 +80,15 @@ static const char *format_name(enum gs_color_format f)
 	}
 }
 
+// consumer_space is deliberately not compared: nothing a filter renders depends on it
+// (libobs converts at the consumer), and a source drawn by two consumers in different
+// spaces (the canvas in SRGB_16F, a properties preview or projector on an SDR display in
+// SRGB) would otherwise count as a change on every render: a log line per frame, the
+// per-frame result cache defeated and HDR Denoise's history reset each frame.
 bool RenderContext::operator==(const RenderContext &o) const
 {
-	return input_space == o.input_space && consumer_space == o.consumer_space &&
-	       staging_format == o.staging_format && width == o.width && height == o.height &&
-	       sdr_white_nits == o.sdr_white_nits && hdr_peak_nits == o.hdr_peak_nits;
+	return input_space == o.input_space && staging_format == o.staging_format && width == o.width &&
+	       height == o.height && sdr_white_nits == o.sdr_white_nits && hdr_peak_nits == o.hdr_peak_nits;
 }
 
 std::string RenderContext::describe() const

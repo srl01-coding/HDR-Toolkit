@@ -124,6 +124,19 @@ struct TransformFilter {
 	uint64_t last_time = 0, last_gen = ~0ull;
 	bool out_valid = false;
 	std::string last_layout;
+	hdrtk::AllocBackoff backoff;
+
+	// graphics context: frees the intermediate frames (destroy, hide, out of memory)
+	void release_gpu()
+	{
+		input.destroy();
+		gs_texture_destroy(pq);
+		gs_texture_destroy(out);
+		pq = out = nullptr;
+		pq_w = pq_h = out_w = out_h = 0;
+		out_valid = false;
+	}
+	std::string tag() const { return std::string("[transform] '") + obs_source_get_name(context) + "':"; }
 };
 
 PreWarp read_prewarp(obs_data_t *s)
@@ -278,9 +291,7 @@ void transform_destroy(void *data)
 	auto *f = static_cast<TransformFilter *>(data);
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
-	f->input.destroy();
-	gs_texture_destroy(f->pq);
-	gs_texture_destroy(f->out);
+	f->release_gpu();
 	obs_leave_graphics();
 	delete f;
 }
@@ -441,6 +452,7 @@ obs_properties_t *transform_properties(void *data)
 	obs_property_list_add_int(p, obs_module_text("Transform.Out.Fit.Fill"), hdrtk::scale::FitFill);
 	obs_property_list_add_int(p, obs_module_text("Transform.Out.Fit.Fit"), hdrtk::scale::FitFit);
 	obs_property_list_add_int(p, obs_module_text("Transform.Out.Fit.Stretch"), hdrtk::scale::FitStretch);
+	obs_property_set_long_description(p, obs_module_text("Transform.Out.Fit.Help"));
 	p = obs_properties_add_float(res, "out_desqueeze", obs_module_text("Transform.Out.Desqueeze"), 0.25, 4.0,
 				     0.001);
 	obs_property_set_long_description(p, obs_module_text("Transform.Out.Desqueeze.Help"));
@@ -625,14 +637,26 @@ void transform_render(void *data, gs_effect_t *)
 				f->pre_uni.scale, ctx.width, ctx.height);
 	}
 
-	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
-	const bool hq = s.sampling == SampleHQ;
-	if (!in || !ensure_tex(f->out, f->out_w, f->out_h, l.out_w, l.out_h, GS_RGBA16F) ||
-	    (hq && !ensure_tex(f->pq, f->pq_w, f->pq_h, ctx.width, ctx.height, GS_RGBA16F))) {
-		f->out_valid = false;
+	if (f->backoff.blocked()) {
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
+	gs_texture_t *in = hdrtk::capture_filter_input(f->context, f->input, ctx);
+	const bool hq = s.sampling == SampleHQ;
+	if (!hq && f->pq) {
+		// the PQ copy is only used by High quality: do not keep it after switching away
+		gs_texture_destroy(f->pq);
+		f->pq = nullptr;
+		f->pq_w = f->pq_h = 0;
+	}
+	if (!in || !ensure_tex(f->out, f->out_w, f->out_h, l.out_w, l.out_h, GS_RGBA16F) ||
+	    (hq && !ensure_tex(f->pq, f->pq_w, f->pq_h, ctx.width, ctx.height, GS_RGBA16F))) {
+		f->release_gpu();
+		f->backoff.failed(f->tag());
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+	f->backoff.succeeded(f->tag());
 	const bool srgb_view = ctx.staging_format == GS_RGBA || ctx.staging_format == GS_BGRA ||
 			       ctx.staging_format == GS_BGRX;
 	// float output: linear values; an 8-bit SDR input is written as SRGB_16F
@@ -725,6 +749,9 @@ extern "C" void hdrtk_register_transform_filter(void)
 	info.get_width = transform_width;
 	info.get_height = transform_height;
 	info.video_render = transform_render;
+	info.hide = [](void *data) {
+		hdrtk::release_on_hide(static_cast<TransformFilter *>(data));
+	};
 	info.video_get_color_space = transform_color_space;
 	obs_register_source(&info);
 }

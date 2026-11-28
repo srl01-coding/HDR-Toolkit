@@ -30,6 +30,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "hqdn3d-math.hpp"
 #include "noise-profile.hpp"
 #include "spatial-math.hpp"
+#include "shared/filter-io.hpp"
 
 #include <obs-module.h>
 
@@ -141,6 +142,9 @@ public:
 			 const CoreSettings &s);
 
 	void invalidate() { history_valid_ = false; }
+	// true while waiting to retry after a failed GPU allocation (process() and
+	// draw_identity() return false then without allocating; see hdrtk::AllocBackoff)
+	bool alloc_blocked() const { return backoff_.blocked(); }
 	void free_all();     // graphics context
 	void free_spatial(); // release the spatial intermediates
 	void collect_telemetry(const CoreSettings &s);
@@ -160,8 +164,10 @@ private:
 	struct Frame;
 	void set_common(const Frame &f, uint32_t w, uint32_t h);
 	void run_pass(gs_texture_t *target, enum gs_color_space space, const char *tech);
+	bool alloc_failed(); // frees everything, starts the back-off; returns false
 
 	std::string tag_;
+	hdrtk::AllocBackoff backoff_;
 	gs_texture_t *cur_ = nullptr; // copy of the input (program placement)
 	gs_texture_t *hist_[2] = {nullptr, nullptr};
 	gs_texture_t *l1_ = nullptr, *l2_ = nullptr;
