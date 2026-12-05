@@ -19,6 +19,12 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <obs-module.h>
 #include <plugin-support.h>
 
+#include "shared/gpu-parking.hpp"
+
+#ifndef HDRTK_GIT_HASH
+#define HDRTK_GIT_HASH "unknown" // set by CMake from git rev-parse --short=9 HEAD
+#endif
+
 extern "C" void hdrtk_register_neutral_filter(void);
 extern "C" void hdrtk_register_pattern_source(void);
 extern "C" void hdrtk_register_transform_filter(void);
@@ -47,8 +53,10 @@ extern "C" bool obs_module_load(void)
 	hdrtk_register_scale_filter();
 	hdrtk_register_sdr_in_hdr_filter();
 	hdrtk_denoise_load();
-	obs_log(LOG_INFO, "plugin loaded (version %s, built against libobs %d.%d.%d, running on %s)", PLUGIN_VERSION,
-		LIBOBS_API_MAJOR_VER, LIBOBS_API_MINOR_VER, LIBOBS_API_PATCH_VER, obs_get_version_string());
+	hdrtk::parking_init();
+	obs_log(LOG_INFO, "plugin loaded (version %s, build %s, built against libobs %d.%d.%d, running on %s)",
+		PLUGIN_VERSION, HDRTK_GIT_HASH, LIBOBS_API_MAJOR_VER, LIBOBS_API_MINOR_VER, LIBOBS_API_PATCH_VER,
+		obs_get_version_string());
 	return true;
 }
 
@@ -60,5 +68,6 @@ extern "C" void obs_module_post_load(void)
 extern "C" void obs_module_unload(void)
 {
 	hdrtk_denoise_unload();
+	hdrtk::parking_shutdown();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

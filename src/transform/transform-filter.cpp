@@ -137,6 +137,7 @@ struct TransformFilter {
 		out_valid = false;
 	}
 	std::string tag() const { return std::string("[transform] '") + obs_source_get_name(context) + "':"; }
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 };
 
 PreWarp read_prewarp(obs_data_t *s)
@@ -289,6 +290,7 @@ void *transform_create(obs_data_t *settings, obs_source_t *source)
 void transform_destroy(void *data)
 {
 	auto *f = static_cast<TransformFilter *>(data);
+	hdrtk::forget(f); // before obs_enter_graphics (gpu-parking.hpp lock order)
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	f->release_gpu();
@@ -567,6 +569,7 @@ bool ensure_tex(gs_texture_t *&tex, uint32_t &tw, uint32_t &th, uint32_t w, uint
 void transform_render(void *data, gs_effect_t *)
 {
 	auto *f = static_cast<TransformFilter *>(data);
+	hdrtk::RenderWatch watch(f->context, "HDR Transform", f->watch_log_ns);
 
 	obs_source_t *target = obs_filter_get_target(f->context);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
@@ -744,8 +747,12 @@ extern "C" void hdrtk_register_transform_filter(void)
 	info.get_width = transform_width;
 	info.get_height = transform_height;
 	info.video_render = transform_render;
+	// off air: keep the textures while video memory allows (gpu-parking.hpp)
 	info.hide = [](void *data) {
-		hdrtk::release_on_hide(static_cast<TransformFilter *>(data));
+		hdrtk::park_on_hide(static_cast<TransformFilter *>(data));
+	};
+	info.show = [](void *data) {
+		hdrtk::unpark(data);
 	};
 	info.video_get_color_space = transform_color_space;
 	obs_register_source(&info);

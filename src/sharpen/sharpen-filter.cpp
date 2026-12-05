@@ -81,6 +81,7 @@ struct SharpenFilter {
 		out_valid = false;
 	}
 	std::string tag() const { return std::string("[sharpen:") + obs_source_get_name(context) + "]"; }
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 };
 
 Settings read_settings(obs_data_t *s)
@@ -136,6 +137,7 @@ void *sharpen_create(obs_data_t *settings, obs_source_t *source)
 void sharpen_destroy(void *data)
 {
 	auto *f = static_cast<SharpenFilter *>(data);
+	hdrtk::forget(f); // before obs_enter_graphics (gpu-parking.hpp lock order)
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	f->release_gpu();
@@ -291,6 +293,7 @@ void run(gs_effect_t *e, gs_texture_t *target, enum gs_color_space space, const 
 void sharpen_render(void *data, gs_effect_t *)
 {
 	auto *f = static_cast<SharpenFilter *>(data);
+	hdrtk::RenderWatch watch(f->context, "HDR Sharpen", f->watch_log_ns);
 	obs_source_t *target = obs_filter_get_target(f->context);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
 	if (!target || !parent || !f->effect) {
@@ -391,8 +394,12 @@ extern "C" void hdrtk_register_sharpen_filter(void)
 	info.get_defaults = sharpen_defaults;
 	info.get_properties = sharpen_properties;
 	info.video_render = sharpen_render;
+	// off air: keep the textures while video memory allows (gpu-parking.hpp)
 	info.hide = [](void *data) {
-		hdrtk::release_on_hide(static_cast<SharpenFilter *>(data));
+		hdrtk::park_on_hide(static_cast<SharpenFilter *>(data));
+	};
+	info.show = [](void *data) {
+		hdrtk::unpark(data);
 	};
 	info.video_get_color_space = sharpen_color_space;
 	obs_register_source(&info);

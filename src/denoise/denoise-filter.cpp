@@ -94,6 +94,7 @@ struct DenoiseFilter {
 		have_time = false;
 	}
 	std::string tag() const { return std::string("[denoise:") + obs_source_get_name(context) + "]"; }
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 
 	// counters
 	uint64_t renders = 0, unique_frames = 0, reused = 0, dispatches = 0, continuity_resets = 0, failures = 0,
@@ -138,6 +139,7 @@ void *filter_create(obs_data_t *settings, obs_source_t *source)
 void filter_destroy(void *data)
 {
 	auto *f = static_cast<DenoiseFilter *>(data);
+	hdrtk::forget(f); // before obs_enter_graphics (gpu-parking.hpp lock order)
 	obs_enter_graphics();
 	f->release_gpu();
 	f->meter.free();
@@ -272,6 +274,7 @@ gs_texture_t *capture_input(DenoiseFilter *f, const hdrtk::RenderContext &ctx)
 void filter_render(void *data, gs_effect_t *)
 {
 	auto *f = static_cast<DenoiseFilter *>(data);
+	hdrtk::RenderWatch watch(f->context, "HDR Denoise", f->watch_log_ns);
 	f->renders++;
 	obs_source_t *target = obs_filter_get_target(f->context);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
@@ -408,8 +411,12 @@ extern "C" void hdrtk_register_denoise_filter(void)
 	info.get_defaults = filter_defaults;
 	info.get_properties = filter_properties;
 	info.video_render = filter_render;
+	// off air: keep the textures while video memory allows (gpu-parking.hpp)
 	info.hide = [](void *data) {
-		hdrtk::release_on_hide(static_cast<DenoiseFilter *>(data));
+		hdrtk::park_on_hide(static_cast<DenoiseFilter *>(data));
+	};
+	info.show = [](void *data) {
+		hdrtk::unpark(data);
 	};
 	info.video_get_color_space = filter_color_space;
 	obs_register_source(&info);

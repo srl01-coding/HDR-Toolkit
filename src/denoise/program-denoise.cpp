@@ -86,6 +86,7 @@ struct Settings {
 };
 
 struct Denoise {
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 	obs_source_t *controller = nullptr;
 
 	std::mutex mutex; // guards settings
@@ -261,6 +262,7 @@ bool draw_compute_identity(Denoise *d, gs_texture_t *main_tex, const Settings &s
 void on_main_rendered(void *param)
 {
 	auto *d = static_cast<Denoise *>(param);
+	hdrtk::RenderWatch watch(nullptr, "Program Denoise", d->watch_log_ns);
 	d->c.callbacks++;
 
 	if (d->reset_counters.exchange(false)) {

@@ -40,6 +40,8 @@ target_sources(
     src/plugin-main.cpp
     src/shared/filter-io.cpp
     src/shared/filter-io.hpp
+    src/shared/gpu-parking.cpp
+    src/shared/gpu-parking.hpp
     src/shared/obs-color-context.cpp
     src/shared/obs-color-context.hpp
     src/input/input-filter.cpp
@@ -92,5 +94,21 @@ target_sources(
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} SYSTEM PRIVATE third_party/nvof third_party/nvof/shim)
+
+# Build identity in the OBS log (matches the CI artifact suffix)
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse --short=9 HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE HDRTK_GIT_HASH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+endif()
+if(NOT HDRTK_GIT_HASH)
+  set(HDRTK_GIT_HASH "unknown")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE HDRTK_GIT_HASH="${HDRTK_GIT_HASH}")
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

@@ -37,6 +37,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "color-math.hpp"
 #include "../pattern/pattern-math.hpp"
+#include "../shared/gpu-parking.hpp"
 #include "../shared/obs-color-context.hpp"
 
 #include <obs-module.h>
@@ -110,6 +111,7 @@ int zone_of_key(const char *key)
 
 struct ColorFilter {
 	obs_source_t *context = nullptr;
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 	gs_effect_t *effect = nullptr;
 
 	gs_eparam_t *p_npu = nullptr, *p_upn = nullptr, *p_alpha_eps = nullptr;
@@ -717,6 +719,7 @@ void set3(gs_eparam_t *p, const float v[3])
 void color_render(void *data, gs_effect_t *)
 {
 	auto *f = static_cast<ColorFilter *>(data);
+	hdrtk::RenderWatch watch(f->context, "HDR Color", f->watch_log_ns);
 	obs_source_t *target = obs_filter_get_target(f->context);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
 	if (!target || !parent) {

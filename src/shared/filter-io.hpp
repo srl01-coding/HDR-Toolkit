@@ -23,6 +23,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 // way libobs does for filters, and draws its result the way libobs draws a filter
 // result (premultiplied, blend ONE / INVSRCALPHA).
 
+#include "gpu-parking.hpp"
 #include "obs-color-context.hpp"
 
 #include <obs-module.h>
@@ -65,14 +66,6 @@ private:
 	uint32_t retries_ = 0;
 };
 
-// Releases the textures of a filter whose source is no longer shown anywhere
-// (obs_source_info.hide). A hidden source is not rendered, so its intermediate
-// frames only hold GPU memory; they are recreated on the next render.
-template<class F> void release_on_hide(F *f)
-{
-	obs_enter_graphics();
-	f->release_gpu();
-	obs_leave_graphics();
-}
+// Off-air (hidden) filters are parked, not released: see gpu-parking.hpp.
 
 } // namespace hdrtk

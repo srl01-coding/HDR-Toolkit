@@ -109,5 +109,10 @@ Open from the review (user's decision): HDR Denoise default 4/6 vs neutral rule;
 8-bit SDR denoise in encoded values; SDR in HDR Video zeroes negatives. Knee test (Measure/Apply, S 8/8) is the
 user's next live check. Baseline stats: both rendering-lag and encoding-lag frames present. Batch B = NVOFA MC with
 review changes (half-res flow option, decode-then-interpolate, guide-based selection, fall back to current, chroma veto).
+5 Dec: user's 8d563e7 logs: losses only at cuts (Fade 2000 ms); one burst of ~26 frames, steady state clean; encoding
+lag tracks rendering lag. Built (user): parking (src/shared/gpu-parking): hidden filters keep textures while DXGI usage
+< 80 % of budget, oldest-parked released first (one per 250 ms), all on any failed allocation, 10 s fallback without
+DXGI; destroy calls hdrtk::forget before obs_enter_graphics (lock order). RenderWatch logs renders blocking > 20 ms
+(exclusive of nested toolkit filters) with VRAM; build hash in the load line (CMake HDRTK_GIT_HASH). PK-1..4 NOT RUN.
 Effect pre-flight without DXC: glslangValidator -D -S frag -e ENTRY (wrapper for tools/check-effect-hlsl.py).
 Windows compile check: python3 -m ziglang c++ -target x86_64-windows-gnu -c FILE -o out.o.

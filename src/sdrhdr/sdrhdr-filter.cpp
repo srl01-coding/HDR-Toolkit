@@ -79,6 +79,7 @@ struct Filter {
 		out_valid = false;
 	}
 	std::string tag() const { return std::string("[sdr-in-hdr:") + obs_source_get_name(context) + "]"; }
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 
 	explicit Filter(obs_source_t *src) : context(src) {}
 };
@@ -157,6 +158,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
 void destroy(void *data)
 {
 	auto *f = static_cast<Filter *>(data);
+	hdrtk::forget(f); // before obs_enter_graphics (gpu-parking.hpp lock order)
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	f->release_gpu();
@@ -291,6 +293,7 @@ struct StateGuard {
 void render(void *data, gs_effect_t *)
 {
 	auto *f = static_cast<Filter *>(data);
+	hdrtk::RenderWatch watch(f->context, "SDR in HDR", f->watch_log_ns);
 	obs_source_t *target = obs_filter_get_target(f->context);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
 	if (!target || !parent) {
@@ -426,8 +429,12 @@ extern "C" void hdrtk_register_sdr_in_hdr_filter(void)
 	info.get_defaults = defaults;
 	info.get_properties = properties;
 	info.video_render = render;
+	// off air: keep the textures while video memory allows (gpu-parking.hpp)
 	info.hide = [](void *data) {
-		hdrtk::release_on_hide(static_cast<Filter *>(data));
+		hdrtk::park_on_hide(static_cast<Filter *>(data));
+	};
+	info.show = [](void *data) {
+		hdrtk::unpark(data);
 	};
 	info.video_get_color_space = color_space;
 	obs_register_source(&info);

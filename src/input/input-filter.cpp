@@ -83,6 +83,7 @@ struct InputFilter {
 		out_valid = false;
 	}
 	std::string tag() const { return std::string("[input:") + obs_source_get_name(context) + "]"; }
+	uint64_t watch_log_ns = 0; // RenderWatch rate limit
 
 	explicit InputFilter(obs_source_t *src)
 		: context(src),
@@ -155,6 +156,7 @@ void *input_create(obs_data_t *settings, obs_source_t *source)
 void input_destroy(void *data)
 {
 	auto *f = static_cast<InputFilter *>(data);
+	hdrtk::forget(f); // before obs_enter_graphics (gpu-parking.hpp lock order)
 	obs_enter_graphics();
 	gs_effect_destroy(f->effect);
 	f->release_gpu();
@@ -261,6 +263,7 @@ void set_vec3(gs_effect_t *e, const char *n, const float *v)
 void input_render(void *data, gs_effect_t *)
 {
 	auto *f = static_cast<InputFilter *>(data);
+	hdrtk::RenderWatch watch(f->context, "HDR Input", f->watch_log_ns);
 	obs_source_t *target = obs_filter_get_target(f->context);
 	obs_source_t *parent = obs_filter_get_parent(f->context);
 	if (!target || !parent) {
@@ -398,8 +401,12 @@ extern "C" void hdrtk_register_input_filter(void)
 	info.get_defaults = input_defaults;
 	info.get_properties = input_properties;
 	info.video_render = input_render;
+	// off air: keep the textures while video memory allows (gpu-parking.hpp)
 	info.hide = [](void *data) {
-		hdrtk::release_on_hide(static_cast<InputFilter *>(data));
+		hdrtk::park_on_hide(static_cast<InputFilter *>(data));
+	};
+	info.show = [](void *data) {
+		hdrtk::unpark(data);
 	};
 	info.video_get_color_space = input_color_space;
 	obs_register_source(&info);

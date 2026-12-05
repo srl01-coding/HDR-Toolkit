@@ -85,6 +85,8 @@ bool AllocBackoff::blocked() const
 
 void AllocBackoff::failed(const std::string &who)
 {
+	// make room first: every off-air filter's textures go (they are recreated on air)
+	release_all_parked("a GPU allocation failed");
 	retry_at_ = os_gettime_ns() + kRetryNs;
 	if (!failing_) {
 		obs_log(LOG_WARNING,
