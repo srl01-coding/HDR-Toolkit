@@ -54,9 +54,9 @@ uint64_t g_next_check = 0;
 int g_back_kept = 0; // shown again with textures kept (since the last tick)
 bool g_logged_start = false;
 
+#ifdef _WIN32
 std::mutex g_vram_mutex;
 bool g_vram_tried = false;
-#ifdef _WIN32
 IDXGIAdapter3 *g_adapter = nullptr;
 #endif
 
