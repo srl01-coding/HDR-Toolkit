@@ -98,4 +98,16 @@ Transform's PQ copy is freed when not High quality. MEM-1..4 NOT RUN.
 5 Dec: NV-G0 PASS on GTX 1650 SUPER (grids {4}, hint {4,8}, max 4096x4096, API 5.0 runtime) - 4560 canvas exceeds
 the width limit (flow on a reduced frame for Program Denoise). User plans RTX 3060 Ti/3070 (8 GB): re-run NV-G0 there.
 NVOFA MC integration still needs the user's explicit authorisation.
+5 Dec: external review of b9907ba (user's other AI). Batch A done (user's go-ahead): Scale/Transform identity skip needs
+output size = input size (scale::layout_identity; a same-scale crop was skipped); every multi-pass filter frees its
+textures while neutral; denoise core allocates per pass actually run (no histories/metric when temporal is off;
+Mix 1 + Normal view: no Output pass - spatial-only V writes the result, program in place without the input copy;
+temporal with a frame-format history presents/copies hist_next; RGBA32F history keeps Output); Program Denoise at
+neutral settings draws nothing and frees; Temporal returns cur before reading history when g = 0 (mirror too);
+Scale skips the anti-ring loads when off; Sharpen loops run -taps..taps (bit-identical). C43 PASS; BA-1..5 NOT RUN.
+Open from the review (user's decision): HDR Denoise default 4/6 vs neutral rule; bounded 36-tap Transform mode;
+8-bit SDR denoise in encoded values; SDR in HDR Video zeroes negatives. Knee test (Measure/Apply, S 8/8) is the
+user's next live check. Baseline stats: both rendering-lag and encoding-lag frames present. Batch B = NVOFA MC with
+review changes (half-res flow option, decode-then-interpolate, guide-based selection, fall back to current, chroma veto).
+Effect pre-flight without DXC: glslangValidator -D -S frag -e ENTRY (wrapper for tools/check-effect-hlsl.py).
 Windows compile check: python3 -m ziglang c++ -target x86_64-windows-gnu -c FILE -o out.o.

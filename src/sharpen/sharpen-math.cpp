@@ -153,9 +153,11 @@ void sharpen_f(const ShaderParams &s, int w, int h, const std::vector<RgbaF> &in
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			float af = 0.0f, aa = 0.0f;
-			for (int i = -kMaxTaps; i <= kMaxTaps; i++) {
-				if (std::fabs((float)i) > s.taps)
-					continue;
+			const int n = (int)std::min(s.taps, (float)kMaxTaps); // shader: -n..n ascending
+			for (int k = 0; k <= 2 * kMaxTaps; k++) {
+				const int i = k - n;
+				if (i > n)
+					break;
 				const RgbaF &c = in[(size_t)y * w + (size_t)std::clamp(x + i, 0, w - 1)];
 				const float wt = std::exp(-(float)(i * i) * s.inv_2s2);
 				af += wt * (luma_ff(c, s.k_units) * c.a);
@@ -169,9 +171,11 @@ void sharpen_f(const ShaderParams &s, int w, int h, const std::vector<RgbaF> &in
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			float af = 0.0f, aa = 0.0f;
-			for (int i = -kMaxTaps; i <= kMaxTaps; i++) {
-				if (std::fabs((float)i) > s.taps)
-					continue;
+			const int n = (int)std::min(s.taps, (float)kMaxTaps); // shader: -n..n ascending
+			for (int k = 0; k <= 2 * kMaxTaps; k++) {
+				const int i = k - n;
+				if (i > n)
+					break;
 				const size_t j = (size_t)std::clamp(y + i, 0, h - 1) * w + x;
 				const float wt = std::exp(-(float)(i * i) * s.inv_2s2);
 				af += wt * bf[j];

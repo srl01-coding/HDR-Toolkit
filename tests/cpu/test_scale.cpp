@@ -104,6 +104,20 @@ int main()
 		l = compute_layout(1920, 1080, Params());
 		CHECK(l.out_w == 1920 && l.out_h == 1080 && axis_identity(l.x) && axis_identity(l.y),
 		      "default identity");
+		CHECK(layout_identity(l, 1920, 1080), "default layout identity");
+		// review b9907ba: a same-scale crop has unit scale and zero offset on both axes but
+		// is not identity (720 columns must go)
+		Params crop;
+		crop.out_w = 3840;
+		crop.out_h = 2160;
+		crop.pan_x = -1.0;
+		l = compute_layout(4560, 2160, crop);
+		CHECK(axis_identity(l.x) && std::fabs(l.x.offset) < 1e-9 && l.out_w == 3840,
+		      "crop: unit scale, zero offset (the old predicate's blind spot)");
+		CHECK(!layout_identity(l, 4560, 2160), "crop 4560 -> 3840 must not be identity");
+		crop.pan_x = 0.0;
+		l = compute_layout(4560, 2160, crop);
+		CHECK(!layout_identity(l, 4560, 2160), "centre crop must not be identity");
 		// zoom 2 punch-in on 4K into 4K
 		Params z;
 		z.zoom = 2.0;

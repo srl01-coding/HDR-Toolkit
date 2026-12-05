@@ -113,6 +113,12 @@ bool axis_identity(const AxisMap &a)
 	return std::fabs(a.scale - 1.0) < 1e-9 && std::fabs(a.offset - std::round(a.offset)) < 1e-9;
 }
 
+bool layout_identity(const Layout &l, uint32_t in_w, uint32_t in_h)
+{
+	return l.out_w == in_w && l.out_h == in_h && axis_identity(l.x) && axis_identity(l.y) &&
+	       std::fabs(l.x.offset) < 1e-9 && std::fabs(l.y.offset) < 1e-9;
+}
+
 float kernel_radius(Kernel k)
 {
 	switch (k) {
@@ -229,10 +235,12 @@ void resample_f(const float (*line)[4], int n, int o, const AxisShader &s, float
 	const int i1 = std::min(n - 1, std::max(0, (int)std::floor(t) + 1));
 	for (int c = 0; c < 4; c++) {
 		float r = acc[c] * inv;
-		const float a = c < 3 ? enc(line[i0][c], s) : line[i0][c];
-		const float b = c < 3 ? enc(line[i1][c], s) : line[i1][c];
-		const float cl = std::min(std::max(r, std::min(a, b)), std::max(a, b));
-		r = r + (cl - r) * s.antiring;
+		if (s.antiring > 0.0f) { // shader: skipped when off (r unchanged)
+			const float a = c < 3 ? enc(line[i0][c], s) : line[i0][c];
+			const float b = c < 3 ? enc(line[i1][c], s) : line[i1][c];
+			const float cl = std::min(std::max(r, std::min(a, b)), std::max(a, b));
+			r = r + (cl - r) * s.antiring;
+		}
 		out[c] = c < 3 ? dec(r, s) : r;
 	}
 }

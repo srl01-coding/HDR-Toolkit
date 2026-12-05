@@ -223,9 +223,11 @@ float4 PSTemporal(VertInOut vert_in) : TARGET
 {
 	int2 p = int2(vert_in.uv * tex_size);
 	float4 cur = image.Load(int3(p, 0));
-	float4 hist = hist_tex.Load(int3(p, 0));
 	float4 mt = metric_tex.Load(int3(0, 0, 0));
 	float g = global_factor(mt.r, mt.g);
+	if (!(g > 0.0))
+		return cur; // reset or cut: the history (possibly undefined) is never read
+	float4 hist = hist_tex.Load(int3(p, 0));
 
 	float3 c = cur.rgb * nits_per_unit;
 	float3 h = hist.rgb * nits_per_unit;

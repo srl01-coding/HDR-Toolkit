@@ -275,7 +275,7 @@ void sdr_render(void *data, gs_effect_t *)
 		}
 	}
 	if (!ctx.width || !ctx.height || !conv) {
-		f->out_valid = false;
+		f->release_gpu(); // idle: hold no frame-sized textures (review b9907ba)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}

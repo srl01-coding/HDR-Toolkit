@@ -68,6 +68,10 @@ struct Layout {
 
 Layout compute_layout(uint32_t in_w, uint32_t in_h, const Params &p);
 bool axis_identity(const AxisMap &a);
+// The whole layout leaves the picture unchanged: same size, unit scale, zero offset on
+// both axes. A same-scale crop (e.g. 4560 -> 3840 with pan -1 has offset 0) is NOT
+// identity: the output size differs from the input.
+bool layout_identity(const Layout &l, uint32_t in_w, uint32_t in_h);
 
 // Kernel support radius in input pixels at scale >= 1.
 float kernel_radius(Kernel k);

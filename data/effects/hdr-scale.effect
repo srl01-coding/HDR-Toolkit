@@ -122,12 +122,16 @@ float4 resample(float2 uv, bool horizontal)
 		wsum += w;
 	}
 	float4 r = wsum != 0.0 ? acc / wsum : float4(0.0, 0.0, 0.0, 0.0);
-	float4 a = load_axis(int(floor(t)), p, horizontal);
-	float4 b = load_axis(int(floor(t)) + 1, p, horizontal);
-	a.rgb = enc(a.rgb);
-	b.rgb = enc(b.rgb);
-	float4 cl = min(max(r, min(a, b)), max(a, b));
-	r = r + (cl - r) * antiring;
+	if (antiring > 0.0) {
+		// anti-ringing towards the range of the two nearest samples (two more loads and,
+		// in the PQ domain, six encodes: skipped when off, where it is r unchanged)
+		float4 a = load_axis(int(floor(t)), p, horizontal);
+		float4 b = load_axis(int(floor(t)) + 1, p, horizontal);
+		a.rgb = enc(a.rgb);
+		b.rgb = enc(b.rgb);
+		float4 cl = min(max(r, min(a, b)), max(a, b));
+		r = r + (cl - r) * antiring;
+	}
 	return float4(dec(r.rgb), r.a);
 }
 

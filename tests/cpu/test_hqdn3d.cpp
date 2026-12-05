@@ -68,6 +68,23 @@ int main()
 		}
 	}
 
+	// 1b. Reset / cut (g = 0): the mirror returns the current pixel without reading the
+	// history, so even a NaN / Inf history cannot leak (review b9907ba).
+	{
+		Params q;
+		q.temporal_luma = 50;
+		q.temporal_chroma = 50;
+		const ShaderParams s = make_shader_params(q);
+		const float cf[4] = {-0.25f, 3.5f, 7.0f, 0.5f};
+		const float bad[3][4] = {{NAN, NAN, NAN, NAN}, {INFINITY, -INFINITY, 1, 1}, {1e30f, -1e30f, 0, 0}};
+		for (const auto &hf : bad) {
+			float o[4];
+			temporal_pixel_f(s, cf, hf, 0.0f, o);
+			CHECK(o[0] == cf[0] && o[1] == cf[1] && o[2] == cf[2] && o[3] == cf[3],
+			      "g=0 with a bad history is not the current pixel");
+		}
+	}
+
 	Params p;
 	p.temporal_luma = 6;
 	p.temporal_chroma = 6;

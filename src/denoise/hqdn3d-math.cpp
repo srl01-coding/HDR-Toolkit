@@ -237,6 +237,12 @@ static float response_f(float x)
 
 void temporal_pixel_f(const ShaderParams &s, const float cur[4], const float hist[4], float g, float out[4])
 {
+	if (!(g > 0.0f)) {
+		// reset or cut: the history is never read (shader PSTemporal returns cur first)
+		for (int i = 0; i < 4; i++)
+			out[i] = cur[i];
+		return;
+	}
 	const float lr = (float)kLumaR, lg = (float)kLumaG, lb = (float)kLumaB;
 	const float yc = lr * cur[0] + lg * cur[1] + lb * cur[2];
 	const float yh = lr * hist[0] + lg * hist[1] + lb * hist[2];

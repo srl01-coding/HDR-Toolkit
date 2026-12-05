@@ -118,12 +118,6 @@ sc::Layout layout_for(ScaleFilter *f, const Settings &s)
 	return sc::compute_layout(obs_source_get_base_width(target), obs_source_get_base_height(target), s.p);
 }
 
-bool is_identity(const sc::Layout &l)
-{
-	return sc::axis_identity(l.x) && sc::axis_identity(l.y) && std::fabs(l.x.offset) < 1e-9 &&
-	       std::fabs(l.y.offset) < 1e-9;
-}
-
 const char *scale_name(void *)
 {
 	return obs_module_text("Scale.Name");
@@ -351,14 +345,16 @@ void scale_render(void *data, gs_effect_t *)
 	{
 		char line[256];
 		snprintf(line, sizeof(line), "%ux%u -> %ux%u, scale x %.4f y %.4f%s", ctx.width, ctx.height, l.out_w,
-			 l.out_h, l.x.scale, l.y.scale, is_identity(l) ? " (identity)" : "");
+			 l.out_h, l.x.scale, l.y.scale,
+			 sc::layout_identity(l, ctx.width, ctx.height) ? " (identity)" : "");
 		if (f->last_layout != line) {
 			f->last_layout = line;
 			obs_log(LOG_INFO, "[scale:%s] %s", obs_source_get_name(f->context), line);
 		}
 	}
-	if (!ctx.width || !ctx.height || !l.out_w || !l.out_h || (is_identity(l) && !s.force_render)) {
-		f->out_valid = false;
+	if (!ctx.width || !ctx.height || !l.out_w || !l.out_h ||
+	    (sc::layout_identity(l, ctx.width, ctx.height) && !s.force_render)) {
+		f->release_gpu(); // idle: hold no frame-sized textures (review b9907ba)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}

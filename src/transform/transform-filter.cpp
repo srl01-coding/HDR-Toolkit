@@ -484,12 +484,6 @@ hdrtk::scale::Layout layout_for(const Snapshot &s, uint32_t w, uint32_t h)
 	return hdrtk::scale::compute_layout(w, h, s.resize);
 }
 
-bool layout_identity(const hdrtk::scale::Layout &l)
-{
-	return hdrtk::scale::axis_identity(l.x) && hdrtk::scale::axis_identity(l.y) && std::fabs(l.x.offset) < 1e-9 &&
-	       std::fabs(l.y.offset) < 1e-9;
-}
-
 Snapshot snapshot_of(TransformFilter *f)
 {
 	std::lock_guard<std::mutex> lock(f->mutex);
@@ -609,8 +603,9 @@ void transform_render(void *data, gs_effect_t *)
 			obs_log(LOG_INFO, "[transform] '%s': %s", obs_source_get_name(f->context), line);
 		}
 	}
-	if (!l.out_w || !l.out_h || (s.identity && layout_identity(l) && !s.force_render)) {
-		f->out_valid = false;
+	if (!l.out_w || !l.out_h ||
+	    (s.identity && hdrtk::scale::layout_identity(l, ctx.width, ctx.height) && !s.force_render)) {
+		f->release_gpu(); // idle: hold no frame-sized textures (review b9907ba)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}

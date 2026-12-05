@@ -130,8 +130,22 @@ public:
 	// allowed (program placement: the frame is copied first). output == nullptr writes
 	// into the core's own output texture (source placement; see last_output()).
 	// Returns false when resources are missing; nothing is drawn then.
+	//
+	// Render graph (review b9907ba): textures are allocated for the passes this frame
+	// actually runs. At Mix 1 in the Normal view the Output pass is a copy of the filtered
+	// image, so it is skipped:
+	//   spatial only : SpatialH (input -> tmp), SpatialV (tmp -> output); in place for
+	//                  the program placement, no input copy, no history
+	//   temporal     : the Temporal pass's history is the result. Source placement:
+	//                  last_output() is that history texture (no output texture);
+	//                  program placement: copied back into the frame (no input copy).
+	//                  Only when the history has the frame's format (strength <= 20);
+	//                  the RGBA32F history keeps the Output pass (its FP16 rounding).
+	// Neutral settings with input == output: nothing is drawn, resources are released.
 	bool process(gs_texture_t *input, gs_texture_t *output, enum gs_color_space space, const CoreSettings &s);
-	gs_texture_t *last_output() const { return out_; }
+	// The texture holding the last process() result (source placement). Valid until the
+	// next process() or free_all(); never written by the frame after it.
+	gs_texture_t *last_output() const { return last_out_; }
 
 	// Program-placement helpers.
 	bool draw_identity(gs_texture_t *frame, enum gs_color_space space, const CoreSettings &s);
@@ -159,7 +173,11 @@ public:
 	double vram_mib() const;
 
 private:
-	bool ensure(gs_texture_t *like, bool spatial, bool precise_history);
+	// Creates what the frame needs and frees what it does not: temporal = histories and
+	// metric levels; spatial = the H/V intermediate; spatial_out = the separate V result
+	// (needed when a later pass reads it).
+	bool ensure(gs_texture_t *like, bool temporal, bool spatial, bool spatial_out, bool precise_history);
+	void free_temporal();
 	gs_texture_t *out_texture(gs_texture_t *like);
 	struct Frame;
 	void set_common(const Frame &f, uint32_t w, uint32_t h);
@@ -174,6 +192,7 @@ private:
 	gs_texture_t *metric_[2] = {nullptr, nullptr};
 	gs_texture_t *sp_tmp_ = nullptr, *sp_out_ = nullptr;
 	gs_texture_t *scratch_ = nullptr, *out_ = nullptr;
+	gs_texture_t *last_out_ = nullptr;
 	int hi_ = 0, mi_ = 0;
 	bool history_valid_ = false;
 	uint32_t width_ = 0, height_ = 0;

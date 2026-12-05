@@ -52,9 +52,13 @@ float4 PSBlurH(VertInOut vert_in) : TARGET
 	int w = int(in_size.x);
 	float af = 0.0;
 	float aa = 0.0;
-	for (int i = -24; i <= 24; i++) {
-		if (abs(float(i)) > taps)
-			continue;
+	// -taps..+taps in ascending order (the same taps, weights and summation order as the
+	// former fixed -24..24 loop with skips, without the skipped iterations)
+	int n = int(min(taps, 24.0));
+	for (int j = 0; j <= 48; j++) {
+		int i = j - n;
+		if (i > n)
+			break;
 		float4 c = image.Load(int3(clamp(p.x + i, 0, w - 1), p.y, 0));
 		float wt = exp(-float(i * i) * inv_2s2);
 		af += wt * (log_luma(c) * c.a);
@@ -108,9 +112,11 @@ float4 PSCombine(VertInOut vert_in) : TARGET
 	int h = int(in_size.y);
 	float af = 0.0;
 	float aa = 0.0;
-	for (int i = -24; i <= 24; i++) {
-		if (abs(float(i)) > taps)
-			continue;
+	int n = int(min(taps, 24.0)); // as in BlurH
+	for (int j = 0; j <= 48; j++) {
+		int i = j - n;
+		if (i > n)
+			break;
 		float2 b = blur_tex.Load(int3(p.x, clamp(p.y + i, 0, h - 1), 0)).xy;
 		float wt = exp(-float(i * i) * inv_2s2);
 		af += wt * b.x;

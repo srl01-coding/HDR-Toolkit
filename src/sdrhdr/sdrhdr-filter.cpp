@@ -339,7 +339,7 @@ void render(void *data, gs_effect_t *)
 	// identity: graphics at OBS's own SDR white level (forced render proves it)
 	const bool identity = p.mode == sh::ModeGraphics && std::fabs(p.white_nits - p.obs_sdr_white) < 1e-9;
 	if (!on || !ctx.width || !ctx.height || (identity && !force)) {
-		f->out_valid = false;
+		f->release_gpu(); // idle: hold no frame-sized textures (review b9907ba)
 		obs_source_skip_video_filter(f->context);
 		return;
 	}

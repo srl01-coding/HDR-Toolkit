@@ -313,9 +313,9 @@ void filter_render(void *data, gs_effect_t *)
 	const bool measuring = f->meter.active();
 	if (!ctx.width || !ctx.height || (s.neutral() && !measuring)) {
 		f->passthrough++;
-		f->out_valid = false;
-		f->have_time = false;
-		f->core.invalidate(); // history from before the pause is stale
+		// idle: hold no frame-sized textures (review b9907ba); the history from before
+		// the pause is stale anyway
+		f->release_gpu();
 		obs_source_skip_video_filter(f->context);
 		return;
 	}

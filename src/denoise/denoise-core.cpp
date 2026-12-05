@@ -384,6 +384,14 @@ void destroy(gs_texture_t *&t)
 	t = nullptr;
 }
 
+// Detach the textures the core's passes bind (the effect has seven texture inputs), so a
+// texture read by one pass can be written by the next without a read/write hazard.
+void unbind_inputs()
+{
+	for (int i = 0; i < 8; i++)
+		gs_load_texture(nullptr, i);
+}
+
 } // namespace
 
 struct Core::Frame {
@@ -397,16 +405,28 @@ struct Core::Frame {
 
 void Core::free_spatial()
 {
+	if (last_out_ && last_out_ == sp_out_)
+		last_out_ = nullptr;
 	destroy(sp_tmp_);
 	destroy(sp_out_);
+}
+
+void Core::free_temporal()
+{
+	for (gs_texture_t **t : {&hist_[0], &hist_[1], &l1_, &l2_, &metric_[0], &metric_[1]})
+		destroy(*t);
+	history_valid_ = false;
+	last_out_ = nullptr; // may have been a history texture
 }
 
 void Core::free_all()
 {
 	free_spatial();
-	for (gs_texture_t **t : {&cur_, &hist_[0], &hist_[1], &l1_, &l2_, &metric_[0], &metric_[1], &scratch_, &out_})
+	free_temporal();
+	for (gs_texture_t **t : {&cur_, &scratch_, &out_})
 		destroy(*t);
 	telemetry_free(tel);
+	last_out_ = nullptr;
 	history_valid_ = false;
 	width_ = height_ = 0;
 	format_ = GS_UNKNOWN;
@@ -443,7 +463,7 @@ double Core::vram_mib() const
 	       (1024.0 * 1024.0);
 }
 
-bool Core::ensure(gs_texture_t *like, bool spatial, bool precise_history)
+bool Core::ensure(gs_texture_t *like, bool temporal, bool spatial, bool spatial_out, bool precise_history)
 {
 	const uint32_t w = gs_texture_get_width(like), h = gs_texture_get_height(like);
 	const enum gs_color_format f = gs_texture_get_color_format(like);
@@ -454,47 +474,64 @@ bool Core::ensure(gs_texture_t *like, bool spatial, bool precise_history)
 		format_ = f;
 		obs_log(LOG_INFO, "%s frame %ux%u %s", tag_.c_str(), w, h, format_name(f));
 	}
-	// strengths above 20 raise the history weight cap towards 0.99: keep that history in
-	// RGBA32F (a half-float history would stall on small differences). A format change
-	// restarts the history.
-	const enum gs_color_format hf = precise_history ? GS_RGBA32F : f;
-	if (hist_[0] && hf != hist_format_) {
-		destroy(hist_[0]);
-		destroy(hist_[1]);
-	}
-	if (!(hist_[0] && hist_[1] && l1_ && l2_ && metric_[0] && metric_[1])) {
-		const uint32_t w1 = (w + 15) / 16, h1 = (h + 15) / 16;
-		const uint32_t w2 = (w1 + 15) / 16, h2 = (h1 + 15) / 16;
-		for (int i = 0; i < 2; i++) {
-			if (!hist_[i])
-				hist_[i] = make_like(w, h, hf);
-			if (!metric_[i])
-				metric_[i] = gs_texture_create(1, 1, GS_RGBA32F, 1, nullptr, GS_RENDER_TARGET);
+	if (!temporal) {
+		if (hist_[0] || l1_ || metric_[0]) {
+			free_temporal(); // spatial only: no history, no metric (they restart with temporal)
+			obs_log(LOG_INFO, "%s temporal resources released (temporal passes off)", tag_.c_str());
 		}
-		if (!l1_)
-			l1_ = gs_texture_create(w1, h1, GS_R32F, 1, nullptr, GS_RENDER_TARGET);
-		if (!l2_)
-			l2_ = gs_texture_create(w2, h2, GS_R32F, 1, nullptr, GS_RENDER_TARGET);
-		const bool ok = hist_[0] && hist_[1] && l1_ && l2_ && metric_[0] && metric_[1];
-		hist_format_ = hf;
-		obs_log(LOG_INFO, "%s temporal resources %s: history 2 x %ux%u %s", tag_.c_str(),
-			ok ? "created" : "FAILED", w, h, format_name(hf));
-		history_valid_ = false;
-		if (!ok)
-			return false;
+	} else {
+		// strengths above 20 raise the history weight cap towards 0.99: keep that history
+		// in RGBA32F (a half-float history would stall on small differences). A format
+		// change restarts the history.
+		const enum gs_color_format hf = precise_history ? GS_RGBA32F : f;
+		if (hist_[0] && hf != hist_format_) {
+			if (last_out_ == hist_[0] || last_out_ == hist_[1])
+				last_out_ = nullptr;
+			destroy(hist_[0]);
+			destroy(hist_[1]);
+		}
+		if (!(hist_[0] && hist_[1] && l1_ && l2_ && metric_[0] && metric_[1])) {
+			const uint32_t w1 = (w + 15) / 16, h1 = (h + 15) / 16;
+			const uint32_t w2 = (w1 + 15) / 16, h2 = (h1 + 15) / 16;
+			for (int i = 0; i < 2; i++) {
+				if (!hist_[i])
+					hist_[i] = make_like(w, h, hf);
+				if (!metric_[i])
+					metric_[i] = gs_texture_create(1, 1, GS_RGBA32F, 1, nullptr, GS_RENDER_TARGET);
+			}
+			if (!l1_)
+				l1_ = gs_texture_create(w1, h1, GS_R32F, 1, nullptr, GS_RENDER_TARGET);
+			if (!l2_)
+				l2_ = gs_texture_create(w2, h2, GS_R32F, 1, nullptr, GS_RENDER_TARGET);
+			const bool ok = hist_[0] && hist_[1] && l1_ && l2_ && metric_[0] && metric_[1];
+			hist_format_ = hf;
+			obs_log(LOG_INFO, "%s temporal resources %s: history 2 x %ux%u %s", tag_.c_str(),
+				ok ? "created" : "FAILED", w, h, format_name(hf));
+			history_valid_ = false;
+			if (!ok)
+				return false;
+		}
 	}
-	if (spatial && !(sp_tmp_ && sp_out_)) {
+	if (!spatial) {
+		if (sp_tmp_ || sp_out_)
+			free_spatial(); // spatial switched off: release its frames
+		return true;
+	}
+	if (!spatial_out && sp_out_) {
+		if (last_out_ == sp_out_)
+			last_out_ = nullptr;
+		destroy(sp_out_); // direct spatial-only output: V writes the result itself
+	}
+	if (!sp_tmp_ || (spatial_out && !sp_out_)) {
 		if (!sp_tmp_)
 			sp_tmp_ = make_like(w, h, f);
-		if (!sp_out_)
+		if (spatial_out && !sp_out_)
 			sp_out_ = make_like(w, h, f);
-		const bool ok = sp_tmp_ && sp_out_;
-		obs_log(LOG_INFO, "%s spatial resources %s: 2 x %ux%u %s", tag_.c_str(), ok ? "created" : "FAILED", w,
-			h, format_name(f));
+		const bool ok = sp_tmp_ && (sp_out_ || !spatial_out);
+		obs_log(LOG_INFO, "%s spatial resources %s: %d x %ux%u %s", tag_.c_str(), ok ? "created" : "FAILED",
+			spatial_out ? 2 : 1, w, h, format_name(f));
 		if (!ok)
 			return false;
-	} else if (!spatial && sp_tmp_) {
-		free_spatial(); // spatial switched off: release its two frames
 	}
 	return true;
 }
@@ -601,18 +638,55 @@ bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_spac
 	gs_effect_t *e = core_effect();
 	if (!e || !input || backoff_.blocked())
 		return false;
-	if (!ensure(input, s.spatial_on(), s.temporal_passes() && needs_precise_history(s.p)))
-		return alloc_failed();
-	if (!output) {
-		output = out_texture(input); // after ensure(): a size change frees every texture
-		if (!output)
-			return alloc_failed();
+	const bool program = output == input;
+	if (program && s.neutral()) {
+		// nothing would change: leave the frame alone and hold no resources (the source
+		// placement does the same in its filter; Development > forced passes proves the
+		// shader identity)
+		if (width_)
+			free_all();
+		history_updates++; // counted as a dispatch without passes (counter consistency)
+		temporal_skipped++;
+		return true;
 	}
+	const bool temporal = s.temporal_passes();
+	const bool spatial = s.spatial_on();
+	const bool precise = temporal && needs_precise_history(s.p);
+	// Mix 1, Normal view: the Output pass would copy the filtered image unchanged
+	const bool full = s.mix >= 1.0 && s.debug_view == ViewNormal;
+	// temporal: the history IS the result when it has the frame's format
+	const bool direct_hist = temporal && full && !precise;
+	const bool direct_spatial = !temporal && full && spatial;
+	// sp_out_ is needed when a later pass reads the spatial result
+	const bool spatial_out = spatial && !direct_spatial;
+	if (!ensure(input, temporal, spatial, spatial_out, precise))
+		return alloc_failed();
+
+	// Output target: program = the frame; source = own texture (also the SpatialV target
+	// of the direct spatial-only graph), unless the result is presented straight from the
+	// history texture.
+	const bool needs_out = !program && !direct_hist;
+	if (needs_out) {
+		if (!output) {
+			output = out_texture(input); // after ensure(): a size change frees every texture
+			if (!output)
+				return alloc_failed();
+		}
+	} else if (out_) {
+		if (last_out_ == out_)
+			last_out_ = nullptr;
+		destroy(out_);
+	}
+	// The program frame is both input and output; it needs a private copy only when the
+	// Output pass reads the input while writing the frame.
+	const bool needs_copy = program && !direct_hist && !direct_spatial;
+	if (!needs_copy)
+		destroy(cur_);
 	collect_telemetry(s);
 	const int slot = telemetry_begin(tel, s.log_counters);
 	gs_texture_t *in = input;
-	if (input == output) {
-		in = copy_input(input); // program placement: Output writes into the frame itself
+	if (needs_copy) {
+		in = copy_input(input);
 		if (!in) {
 			telemetry_end(tel, slot, s.log_counters, nullptr);
 			return alloc_failed();
@@ -628,8 +702,8 @@ bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_spac
 	f.reset = !history_valid_;
 	f.e = e;
 
-	gs_texture_t *m_next = metric_[mi_ ^ 1];
-	const bool skipped = !s.temporal_passes();
+	gs_texture_t *m_next = temporal ? metric_[mi_ ^ 1] : nullptr;
+	gs_texture_t *result = nullptr; // source placement: what last_output() shows
 	{
 		StateGuard guard;
 		gs_texture_t *hist = hist_[hi_];
@@ -638,26 +712,34 @@ bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_spac
 
 		// spatial before temporal (design section 8.1); `in` keeps the unfiltered input
 		gs_texture_t *src = in;
-		if (s.spatial_on()) {
+		if (spatial) {
 			set_common(f, width_, height_);
 			set_tex(e, "image", in);
 			run_pass(sp_tmp_, space, "SpatialH");
+			// direct: V writes the result (program: the frame H read; source: out_)
+			gs_texture_t *v_target = direct_spatial ? output : sp_out_;
+			unbind_inputs(); // V may write the texture H read (program frame)
 			set_common(f, width_, height_);
 			set_tex(e, "image", sp_tmp_);
-			run_pass(sp_out_, space, "SpatialV");
-			src = sp_out_;
+			run_pass(v_target, space, "SpatialV");
+			src = v_target;
 			spatial_passes++;
+			if (direct_spatial)
+				result = v_target;
 		}
-		if (skipped) {
-			// spatial only: no metric, no temporal pass; Output takes the spatial result
-			// directly. The history is not maintained, so it restarts when temporal is set.
-			set_common(f, width_, height_);
-			set_tex(e, "image", in);
-			set_tex(e, "filt_tex", src);
-			set_tex(e, "hist_tex", hist);
-			set_tex(e, "src_tex", src);
-			set_tex(e, "metric_tex", m_prev);
-			run_pass(output, space, "Output");
+		if (!temporal) {
+			if (!direct_spatial) {
+				// spatial only, partial Mix or a debug view: Output takes the spatial result
+				// directly (no metric, no temporal pass); there is no history.
+				set_common(f, width_, height_);
+				set_tex(e, "image", in);
+				set_tex(e, "filt_tex", src);
+				set_tex(e, "hist_tex", src);
+				set_tex(e, "src_tex", src);
+				set_tex(e, "metric_tex", src);
+				run_pass(output, space, "Output");
+				result = output;
+			}
 		} else {
 			if (!f.reset) {
 				set_common(f, width_, height_);
@@ -683,17 +765,28 @@ bool Core::process(gs_texture_t *input, gs_texture_t *output, enum gs_color_spac
 			set_tex(e, "metric_tex", m_next);
 			run_pass(hist_next, space, "Temporal");
 
-			set_common(f, width_, height_);
-			set_tex(e, "image", in);
-			set_tex(e, "filt_tex", hist_next);
-			set_tex(e, "hist_tex", hist);
-			set_tex(e, "src_tex", src);
-			set_tex(e, "metric_tex", m_next);
-			run_pass(output, space, "Output");
+			if (direct_hist) {
+				if (program) {
+					unbind_inputs();
+					gs_copy_texture(output, hist_next); // same size and format
+				}
+				result = hist_next;
+			} else {
+				set_common(f, width_, height_);
+				set_tex(e, "image", in);
+				set_tex(e, "filt_tex", hist_next);
+				set_tex(e, "hist_tex", hist);
+				set_tex(e, "src_tex", src);
+				set_tex(e, "metric_tex", m_next);
+				run_pass(output, space, "Output");
+				result = output;
+			}
 		}
+		unbind_inputs(); // leave no frame texture bound as a shader input
 	}
+	last_out_ = program ? nullptr : result;
 	history_updates++;
-	if (skipped) {
+	if (!temporal) {
 		telemetry_end(tel, slot, s.log_counters, nullptr);
 		temporal_skipped++;
 		history_valid_ = false;
