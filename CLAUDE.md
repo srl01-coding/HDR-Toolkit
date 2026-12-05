@@ -95,4 +95,7 @@ consumer_space (a second consumer flipped it every render). Color/Neutral use li
 Transform's PQ copy is freed when not High quality. MEM-1..4 NOT RUN.
 28 Nov (user): HDR Sharpen Quality Fast (mode 1): one-pass 3x3 binomial PSFast mirrored by sharpen_fast_f
 (lock-step), no RG32F; Standard unchanged and default. SH-5 NOT RUN.
+5 Dec: NV-G0 PASS on GTX 1650 SUPER (grids {4}, hint {4,8}, max 4096x4096, API 5.0 runtime) - 4560 canvas exceeds
+the width limit (flow on a reduced frame for Program Denoise). User plans RTX 3060 Ti/3070 (8 GB): re-run NV-G0 there.
+NVOFA MC integration still needs the user's explicit authorisation.
 Windows compile check: python3 -m ziglang c++ -target x86_64-windows-gnu -c FILE -o out.o.
