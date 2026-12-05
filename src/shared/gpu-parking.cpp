@@ -50,8 +50,7 @@ struct Parked {
 
 std::mutex g_mutex; // registry; see the header for the lock order
 std::vector<Parked> g_parked;
-uint64_t g_next_check = 0;
-int g_back_kept = 0; // shown again with textures kept (since the last tick)
+int g_back_kept = 0; // shown again with textures kept (since the last check)
 bool g_logged_start = false;
 
 #ifdef _WIN32
@@ -60,6 +59,8 @@ bool g_vram_tried = false;
 IDXGIAdapter3 *g_adapter = nullptr;
 #endif
 
+// Runs inside the graphics context (main-rendered callback or an allocating filter's
+// render), so no lock is ever held while waiting for the graphics lock.
 void release_locked(size_t i, const char *why, const VramInfo &v)
 {
 	Parked p = g_parked[i];
@@ -67,12 +68,12 @@ void release_locked(size_t i, const char *why, const VramInfo &v)
 	const double off_s = (double)(os_gettime_ns() - p.since) / 1e9;
 	obs_log(LOG_INFO, "[vram] releasing %s (off air %.0f s): %s%s%s", p.tag.c_str(), off_s, why,
 		v.valid ? ", " : "", v.valid ? vram_text(v).c_str() : "");
-	obs_enter_graphics();
 	p.release(p.owner);
-	obs_leave_graphics();
 }
 
-void parking_tick(void *, float)
+// Once per frame, on the graphics thread, after the main texture is rendered (inside
+// the graphics context, with libobs's draw-callbacks lock held).
+void parking_rendered(void *)
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
 	const uint64_t now = os_gettime_ns();
@@ -94,20 +95,21 @@ void parking_tick(void *, float)
 			v.valid ? "; " : "", v.valid ? vram_text(v).c_str() : "");
 		g_back_kept = 0;
 	}
-	if (g_parked.empty() || now < g_next_check)
+	if (g_parked.empty())
 		return;
-	g_next_check = now + kParkCheckNs;
-	const VramInfo v = query_vram();
+	const VramInfo v = query_vram(); // every frame while something is parked
 	if (v.valid) {
 		if ((double)v.usage <= kParkLimit * (double)v.budget)
 			return;
-		// over the limit: release the filter parked longest (one per check, so the
-		// driver's frees are spread out and the next check sees their effect)
-		size_t oldest = 0;
-		for (size_t i = 1; i < g_parked.size(); i++)
-			if (g_parked[i].since < g_parked[oldest].since)
-				oldest = i;
-		release_locked(oldest, "over the parking limit", v);
+		// over the limit: release every parked filter now, oldest first (the budget can
+		// drop by hundreds of MiB at once, e.g. when an encoder or another program starts)
+		while (!g_parked.empty()) {
+			size_t oldest = 0;
+			for (size_t i = 1; i < g_parked.size(); i++)
+				if (g_parked[i].since < g_parked[oldest].since)
+					oldest = i;
+			release_locked(oldest, "over the parking limit", v);
+		}
 		return;
 	}
 	for (size_t i = g_parked.size(); i > 0; i--)
@@ -167,12 +169,12 @@ std::string vram_text(const VramInfo &v)
 
 void parking_init()
 {
-	obs_add_tick_callback(parking_tick, nullptr);
+	obs_add_main_rendered_callback(parking_rendered, nullptr);
 }
 
 void parking_shutdown()
 {
-	obs_remove_tick_callback(parking_tick, nullptr);
+	obs_remove_main_rendered_callback(parking_rendered, nullptr);
 	{
 		std::lock_guard<std::mutex> lock(g_mutex);
 		g_parked.clear(); // the filters are already destroyed (each unparked itself)

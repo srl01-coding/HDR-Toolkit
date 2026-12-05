@@ -114,5 +114,10 @@ lag tracks rendering lag. Built (user): parking (src/shared/gpu-parking): hidden
 < 80 % of budget, oldest-parked released first (one per 250 ms), all on any failed allocation, 10 s fallback without
 DXGI; destroy calls hdrtk::forget before obs_enter_graphics (lock order). RenderWatch logs renders blocking > 20 ms
 (exclusive of nested toolkit filters) with VRAM; build hash in the load line (CMake HDRTK_GIT_HASH). PK-1..4 NOT RUN.
+5 Dec 21:03: 67c734b3d stopped (no crash report; the uploaded one was 28 Nov) at 108 % of budget, streaming PQ + recording,
+BM 1 Denoise + Sharpen active, budget fell 3.26 -> 2.88 GiB at stream start, usage 92-97 % with nothing parked. Parking
+v2 (user): checks in a main-rendered callback (inside graphics; no lock held while waiting for graphics), every frame
+while parked, limit 65 %, release ALL parked when over; log names the parent source. PK-5 NOT RUN. User advised: service
+on 8d563e7, BM 1 Denoise/Sharpen off, no browser on the OBS GPU, HLG unless PQ verified on a lit test.
 Effect pre-flight without DXC: glslangValidator -D -S frag -e ENTRY (wrapper for tools/check-effect-hlsl.py).
 Windows compile check: python3 -m ziglang c++ -target x86_64-windows-gnu -c FILE -o out.o.
